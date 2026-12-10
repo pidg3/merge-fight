@@ -132,7 +132,7 @@ scripts/                 helper scripts (Android SDK setup, preview inlining)
 - Hand-drawn art: photograph drawings, cut them out (transparent PNG),
   and put them in `public/assets/`. Load them in a scene's `preload()`.
 - Free CC0 asset packs from [Kenney](https://kenney.nl/assets) work well too.
-- Sound effects are synthesised in `src/sound.js`.
+- Sound effects are synthesised in `src/sound.ts`.
 
 ## Notes
 
