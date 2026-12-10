@@ -9,12 +9,13 @@
     "preview": "vite preview --host",
     "android:sync": "vite build && cap sync android",
     "android:apk": "vite build && cap sync android && cd android && ./gradlew assembleDebug",
-    "android:open": "cap open android"
+    "android:open": "cap open android",
+    "build:preview": "vite build --config vite.preview.config.js && node scripts/inline-preview.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
     "@capacitor/core": "^9.1.1",
-    "phaser": "^4.3.0"
+    "phaser": "4.2.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.1",
