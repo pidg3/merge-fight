@@ -15,7 +15,8 @@ export default mergeConfig(
     resolve: {
       alias: { phaser: fileURLToPath(new URL('./src/phaser-global.ts', import.meta.url)) },
     },
-    build: { outDir: 'dist-preview', modulePreload: { polyfill: false } },
+    // Fonts are inlined into the CSS (as data URIs) so the preview is one self-contained file.
+    build: { outDir: 'dist-preview', modulePreload: { polyfill: false }, assetsInlineLimit: 1_000_000 },
     plugins: [
       {
         name: 'phaser-from-cdn',

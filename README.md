@@ -7,7 +7,41 @@ A mobile game for Android, designed as a family project and built with
 The game is written in **TypeScript** (compiled to JavaScript by Vite). The **same code** runs in a phone's browser
 during development and inside the installed Android app.
 
-> Status: holding page (v0.0.1): title screen with two blobs you can tap to make jump.
+> Status: **first playable prototype** (v0.1.0). One sector, five stages, all
+> menus, local save. Art is drawn in code (SVG) as a stand-in.
+
+## The game
+
+A sci-fi rogue brawler. Fight through space-pirate corridors, bring the loot
+home, merge it into better gear and take on Overlord Malakor.
+
+**The loop:** Sector map → pick a stage → fight → collect credits and parts →
+back in the backpack: merge, buy, craft and upgrade → next stage.
+
+| Screen | What you do |
+|---|---|
+| **Sector map** | Stages 1-1, 1-2, 1-3, mini-boss 1-4 (Scrapjaw), then FINAL (Malakor's Citadel). Finished stages can be replayed for half the reward. |
+| **Battle** | Top-down corridor brawler. Clear each room's wave to open the gate to the next. |
+| **Inventory** | 6×6 backpack (20 cells open at the start; buy the locked border cells with credits). Drag two identical items together to merge (Lv1 + Lv1 → Lv2). Drop a Mystery Wildcard on Lv1–2 gear for +1 level, or tap it to open. Shop with 3 slots (restocks after every fight) plus wildcards for crystals. Drag an item onto the shop to sell it. |
+| **Craft & upgrade** | 3×3 shaped recipes (see RECIPES), e.g. Plasma Axe = 3 alloy plates on top, a laser coil in the middle, energy cores in the bottom corners. Spend credits on +1 heart, Melee ATK, Shield and Speed. |
+
+**Battle controls**
+
+| Touch | Keyboard | Action |
+|---|---|---|
+| Joystick (left half of the screen) | WASD / arrows | Move |
+| ATTACK (hold) | J / Space | 3-hit melee combo, auto-aims at the nearest enemy |
+| BLOCK (hold) | K | Energy shield, blocks everything until the shield meter runs out |
+| DASH | L / Shift | Quick dodge, invulnerable while dashing |
+| BLAST (hold) | I / E | Ranged laser shots |
+| II | Esc / P | Pause |
+
+- Your **best** melee weapon, gun and shield in the backpack are equipped automatically (marked **E**).
+- Gold (+1) and cyan (+5) **energy cells** appear for a few seconds. Fill the 10-segment SUPER meter and your next attack is a spin blast.
+- Hit **crates** for coins, parts, hearts and crystals.
+- Enemies flash a yellow **!** before they attack; bosses paint **red zones** on the floor before they hit. Block or get out of the way.
+- Losing a fight only loses that fight's loot. Clearing a room gives back a heart.
+
 
 ---
 
@@ -95,12 +129,25 @@ Android project (`cap sync`), and runs Gradle.
 With Android Studio installed you can instead run `npm run android:open` and
 press Run with a phone plugged in by USB (USB debugging enabled).
 
+## Testing
+
+```bash
+npm test           # unit tests for the game rules (grid, merging, shop, crafting, stages)
+npm run typecheck
+```
+
+For automated play-testing, the battle scene has a simple autoplayer: open the
+game with `?bot` (and `?god` to make the hero unbeatable) and start a stage.
+Scripts can reach the game through `window.__mf` (`game` = save state,
+`phaser` = the Phaser game, `battle` = the running battle scene).
+
 ## Scripts
 
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server with hot reload |
 | `npm run typecheck` | Type-check with `tsc` (no output files) |
+| `npm test` | Unit tests (Vitest) |
 | `npm run build` | Type-check, then production web build into `dist/` |
 | `npm run preview` | Serve the production build locally |
 | `npm run build:preview` | Single-file browser build for the shareable link (`dist-preview/merge-fight.html`) |
@@ -112,9 +159,15 @@ press Run with a phone plugged in by USB (USB debugging enabled).
 
 ```
 index.html               page that hosts the game canvas
-src/main.ts              Phaser game config (720×1280 portrait, scaled to fit)
-src/scenes/              one file per screen/scene
+src/main.ts              Phaser game config (720 wide portrait, scaled to fit)
+src/data/                game content: items, recipes, stages/enemies, types
+src/state/               game rules with no Phaser code (grid, crafting, save) – unit tested
+src/art/                 sprites as SVG strings (sprites.ts) + colour palette
+src/ui/                  shared UI pieces (buttons, panels, header, dialogs)
+src/scenes/              one file per screen: Boot, Title, Map, Inventory, Craft, Battle
+src/scenes/battle/       touch + keyboard controls for the battle
 src/sound.ts             sound effects generated in code (Web Audio, no files)
+tests/                   Vitest unit tests
 src/env.d.ts             global type declarations (e.g. __APP_VERSION__)
 src/phaser-global.ts     lets the browser-preview build use Phaser from a CDN
 vite.preview.config.ts   config for the browser-preview build
@@ -122,22 +175,29 @@ tsconfig.json            TypeScript settings (strict)
 public/                  static files copied as-is (future images, music)
 capacitor.config.json    app id (com.mergefight.game), name, web dir
 android/                 native Android project generated by Capacitor
-scripts/                 helper scripts (Android SDK setup, preview inlining)
+scripts/                 helper scripts (Android SDK setup, preview inlining, art contact sheet)
 .github/workflows/       CI: builds the debug APK on every push
 ```
 
 ## Art and sound
 
-- Current graphics are drawn in code (shapes and generated textures), so there are no image files yet.
+- All graphics are SVG drawn in code (`src/art/sprites.ts`), turned into textures
+  when the game boots. `node scripts/art-sheet.ts > sheet.html` renders every
+  sprite on one page for review.
+- To swap in real art, keep the texture key and size: e.g. replace `enemy_brute`
+  (240×250, feet at the bottom centre) with a PNG loaded in `BootScene` under
+  the same key. Item sprites are 100 px per backpack cell (a 2×2 item is 200×200).
 - Hand-drawn art: photograph drawings, cut them out (transparent PNG),
-  and put them in `public/assets/`. Load them in a scene's `preload()`.
+  and put them in `public/assets/`.
 - Free CC0 asset packs from [Kenney](https://kenney.nl/assets) work well too.
 - Sound effects are synthesised in `src/sound.ts`.
 
 ## Notes
 
-- Game coordinates are a fixed 720×1280 portrait canvas. Phaser scales it to the
-  screen, so positions work the same on every phone.
+- Game coordinates are 720 wide; the height follows the phone's shape (16:9 up to
+  21:9) so tall phones get more play area instead of black bars.
+- Progress is saved in the browser's local storage (`merge-fight-save`). The
+  title screen has a "New game" option to start over.
 - The app is locked to portrait in `android/app/src/main/AndroidManifest.xml`.
 - The in-game version label comes from `package.json` `version` plus the CI
   build number. Bump `version` in `package.json` for milestones.
