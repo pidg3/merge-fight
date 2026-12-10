@@ -9,7 +9,7 @@ on:
 env:
   # Firebase Android app ID (Project settings > Your apps), e.g. 1:1234567890:android:abc123.
   # Not secret. Leave empty to skip sending builds to Firebase App Distribution.
-  FIREBASE_APP_ID: ""
+  FIREBASE_APP_ID: "1:255917339253:android:b90a52ec418e27d0e07e3c"
   # Firebase App Distribution tester group alias that receives each build.
   FIREBASE_TESTER_GROUP: family
 
