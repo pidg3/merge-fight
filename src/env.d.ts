@@ -5,3 +5,5 @@ interface Window {
   // Safari's prefixed AudioContext (older iOS); harmless elsewhere.
   webkitAudioContext?: typeof AudioContext;
 }
+
+declare module '*.css';

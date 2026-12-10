@@ -16,6 +16,7 @@ import {
   usedCells,
 } from '../src/state/grid.ts';
 import {
+  autoArrange as autoArrangeFn,
   addItem,
   buyShopItem,
   buyWildcardWithCrystals,
@@ -146,6 +147,18 @@ describe('grid', () => {
     expect(lo.melee?.level).toBe(2);
     expect(lo.ranged?.defId).toBe('laser_pistol');
     expect(lo.shield?.defId).toBe('energy_shield');
+  });
+
+  it('auto-arrange keeps every item and never overlaps', () => {
+    const s = newGame();
+    addItem(s, 'energy_shield');
+    addItem(s, 'laser_coil');
+    const n = s.inventory.length;
+    const { ok: done } = autoArrangeFn(s);
+    expect(done).toBe(true);
+    expect(s.inventory).toHaveLength(n);
+    noOverlaps(s.inventory);
+    for (const it of s.inventory) expect(canPlace(s.unlockedCells, s.inventory, it.defId, it.gridX, it.gridY, [it.instanceId])).toBe(true);
   });
 
   it('unlocking cells costs credits and gets pricier', () => {

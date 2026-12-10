@@ -145,6 +145,29 @@ export function dropItem(s: PlayerState, id: string, pointer: Cell, topLeft: Cel
   }
 }
 
+/** CHANGE button: repack everything tidily (big items first). Leaves things as-is if it can't fit all. */
+export function autoArrange(s: PlayerState): Result {
+  const order = [...s.inventory].sort((a, b) => {
+    const da = itemDef(a.defId);
+    const db = itemDef(b.defId);
+    const catOrder = ['melee', 'shield', 'ranged', 'wildcard', 'part'];
+    return (
+      db.width * db.height - da.width * da.height ||
+      catOrder.indexOf(da.category) - catOrder.indexOf(db.category) ||
+      b.level - a.level ||
+      a.defId.localeCompare(b.defId)
+    );
+  });
+  const placed: GridItemInstance[] = [];
+  for (const it of order) {
+    const spot = findFreeSpot(s.unlockedCells, placed, it.defId);
+    if (!spot) return fail('Could not tidy, backpack too full');
+    placed.push({ ...it, gridX: spot.x, gridY: spot.y });
+  }
+  s.inventory = placed;
+  return ok('Tidied');
+}
+
 export function sellItem(s: PlayerState, id: string): Result {
   const it = s.inventory.find((i) => i.instanceId === id);
   if (!it) return fail('Item missing');
