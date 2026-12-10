@@ -1,12 +1,25 @@
 // Tiny procedural sound effects using the Web Audio API (no audio files needed).
-let ctx = null;
+let ctx: AudioContext | null = null;
 
-export function unlockAudio() {
-  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') ctx.resume();
+/** Browsers only allow audio after a user gesture: call this from a tap handler. */
+export function unlockAudio(): void {
+  if (!ctx) {
+    const Ctor = window.AudioContext ?? window.webkitAudioContext;
+    if (!Ctor) return;
+    ctx = new Ctor();
+  }
+  if (ctx.state === 'suspended') void ctx.resume();
 }
 
-function tone({ from, to, duration, type = 'square', volume = 0.15 }) {
+interface ToneOptions {
+  from: number;
+  to: number;
+  duration: number;
+  type?: OscillatorType;
+  volume?: number;
+}
+
+function tone({ from, to, duration, type = 'square', volume = 0.15 }: ToneOptions): void {
   if (!ctx) return;
   const t = ctx.currentTime;
   const osc = ctx.createOscillator();

@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "build": "vite build",
+    "build": "tsc && vite build",
     "preview": "vite preview --host",
-    "android:sync": "vite build && cap sync android",
-    "android:apk": "vite build && cap sync android && cd android && ./gradlew assembleDebug",
+    "android:sync": "npm run build && cap sync android",
+    "android:apk": "npm run build && cap sync android && cd android && ./gradlew assembleDebug",
     "android:open": "cap open android",
-    "build:preview": "vite build --config vite.preview.config.js && node scripts/inline-preview.mjs"
+    "build:preview": "tsc && vite build --config vite.preview.config.ts && node scripts/inline-preview.mjs",
+    "typecheck": "tsc"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
@@ -19,6 +20,8 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.1",
+    "@types/node": "^24.19.5",
+    "typescript": "7.0.2",
     "vite": "^8.4.2"
   },
   "description": "Merge Fight - a mobile game for Android, built with Phaser and Capacitor",

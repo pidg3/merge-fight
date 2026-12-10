@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
-const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const build = process.env.GITHUB_RUN_NUMBER ?? 'dev';
 
 // base: './' so the built files work both from a web link and inside the Capacitor app

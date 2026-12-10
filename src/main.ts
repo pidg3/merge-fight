@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { HoldingScene } from './scenes/HoldingScene.js';
+import { HoldingScene } from './scenes/HoldingScene.ts';
 
 // Portrait phone layout. FIT scaling keeps a 9:16 play area and letterboxes the rest.
 new Phaser.Game({
