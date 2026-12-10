@@ -56,7 +56,7 @@ export class HoldingScene extends Phaser.Scene {
     }).setOrigin(0.5);
     this.tweens.add({ targets: this.hint, alpha: 0.3, duration: 700, yoyo: true, repeat: -1 });
 
-    this.add.text(W - 16, H - 16, 'v0.0.1', {
+    this.add.text(W - 16, H - 16, __APP_VERSION__, {
       fontFamily: 'monospace', fontSize: '22px', color: '#ffffff',
     }).setOrigin(1, 1).setAlpha(0.4);
 

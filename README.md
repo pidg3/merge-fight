@@ -42,19 +42,41 @@ It's the same game, with these differences:
 - saved progress is stored separately from the installed app
 - portrait lock and the Android back button only work in the app
 
-### Option B: install the APK
+### Option B: installed app via Firebase App Distribution (main route)
 
-1. Build it (see below), or download `merge-fight-debug-apk` from the latest
-   **Build APK** run on the repo's GitHub **Actions** tab.
-2. Copy `app-debug.apk` to the phone (download it on the phone, or use Google Drive, email, etc.).
-3. Tap it. Android will ask to allow installs from that app (Chrome, Files…).
-   Allow it once.
-4. If Google Play Protect warns about an unknown developer, choose
-   **More details → Install anyway**. This is normal for a home-made app.
+Every push to `main` makes GitHub Actions build the APK and send it to
+[Firebase App Distribution](https://firebase.google.com/docs/app-distribution).
+Testers in the `family` group get an email, and the **Firebase App Tester** app
+on the phone offers the new build to install.
 
-Installing a newer debug build over an older one works as long as both were
-signed with the same debug key. If Android refuses ("package conflicts"),
-uninstall the old one first.
+First time on a phone:
+
+1. Open the invite email from Firebase on the phone and accept it.
+2. Install Firebase App Tester when prompted, sign in with the invited Google account.
+3. Tap Merge Fight → **Download**, then install. Allow "install unknown apps" for
+   App Tester once. If Play Protect warns, choose **More details → Install anyway**.
+
+After that, open App Tester (or tap the notification) and install each new build.
+The in-game corner label shows the build number, e.g. `v0.0.1 (build 12)`.
+
+Updates install over the old version because every build is signed with the same
+key (`android/app/merge-fight-debug.keystore`, a debug-only key) and the build
+number becomes Android's `versionCode`. An APK signed with a different key (for
+example, an earlier one built elsewhere) must be uninstalled first.
+
+Each run also keeps the APK on the run's page in the GitHub **Actions** tab
+(as a zip) as a fallback.
+
+#### Firebase setup (one-time)
+
+- Firebase project with an Android app whose package name is `com.mergefight.game`
+- App Distribution: a tester group with alias `family`
+- Workflow `env.FIREBASE_APP_ID` in `.github/workflows/build-apk.yml` set to the
+  Android app ID (`1:…:android:…`)
+- Repo secret `FIREBASE_SERVICE_ACCOUNT`: JSON key of a Google Cloud service
+  account with the **Firebase App Distribution Admin** role
+
+Without the secret or app ID, the workflow still builds and just skips distribution.
 
 ## Building the APK
 

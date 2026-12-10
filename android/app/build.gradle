@@ -7,14 +7,19 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+// Build number: GitHub Actions run number in CI, 1 for local builds.
+// Android only installs an update over an existing app if versionCode is not lower.
+def buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+def webVersion = new groovy.json.JsonSlurper().parse(file("../../package.json")).version
+
 android {
     namespace = "com.mergefight.game"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.mergefight.game"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode buildNumber
+        versionName "${webVersion} (build ${buildNumber})"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,7 +27,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // One fixed signing key for every debug build (local and CI), so new builds
+    // install as updates over old ones. Debug-only key with the standard
+    // Android debug passwords; it's not meant to be secret.
+    signingConfigs {
+        debug {
+            storeFile file("merge-fight-debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
