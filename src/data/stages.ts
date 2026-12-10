@@ -15,7 +15,7 @@ export const ENEMIES: Record<EnemyKind, EnemyDefinition> = {
   gunner: { id: 'gunner', name: 'Pirate Gunner', hp: 26, speed: 80, radius: 30, credits: 10 },
   drone: { id: 'drone', name: 'Scrap Drone', hp: 18, speed: 120, radius: 26, credits: 6, flying: true },
   brute: { id: 'brute', name: 'Scrapjaw', hp: 420, speed: 70, radius: 60, credits: 60 },
-  malakor: { id: 'malakor', name: 'Overlord Malakor', hp: 1300, speed: 60, radius: 90, credits: 0 },
+  malakor: { id: 'malakor', name: 'Overlord Malakor', hp: 1100, speed: 60, radius: 90, credits: 0 },
 };
 
 export const STAGES: StageDefinition[] = [

@@ -212,7 +212,7 @@ export class BattleScene extends Phaser.Scene {
   // test hooks
   bot = false;
   god = false;
-  stats = { swings: 0, hitsTaken: 0, kills: 0, time: 0 };
+  stats = { swings: 0, hitsTaken: 0, kills: 0, time: 0, hitBy: {} as Record<string, number> };
 
   constructor() {
     super('battle');
@@ -237,7 +237,7 @@ export class BattleScene extends Phaser.Scene {
     this.bossBar = undefined;
     this.goArrow = undefined;
     this.hearts = [];
-    this.stats = { swings: 0, hitsTaken: 0, kills: 0, time: 0 };
+    this.stats = { swings: 0, hitsTaken: 0, kills: 0, time: 0, hitBy: {} };
     const reg = this.registry.get('battleFlags') as { bot?: boolean; god?: boolean } | undefined;
     const q = new URLSearchParams(window.location.search);
     this.bot = !!reg?.bot || q.has('bot');
@@ -547,14 +547,18 @@ export class BattleScene extends Phaser.Scene {
   private makeEnemy(kind: EnemyKind, x: number, y: number): Enemy {
     const def = ENEMIES[kind];
     const tex = kind === 'pirate' || kind === 'gunner' ? `enemy_${kind}_0` : `enemy_${kind}`;
-    const scale = kind === 'brute' ? 0.95 : kind === 'malakor' ? 0.86 : 0.78;
+    // bosses shrink a little on short (16:9) screens so the arena isn't all boss
+    const fit = Phaser.Math.Clamp(this.arenaH / 1050, 0.75, 1);
+    const scale = kind === 'brute' ? 0.95 * fit : kind === 'malakor' ? 0.86 * fit : 0.78;
     const shadow = this.add.image(x, y, 'shadow').setScale((def.radius * 2.6) / 100, (def.radius * 1.4) / 48);
     const img = this.add.image(x, y, tex).setOrigin(0.5, 0.95).setScale(scale);
     const bar = this.add.graphics().setDepth(DEPTH_FX - 10);
     const warn = this.add.text(x, y, '!', { ...titleStyle(54, C.hazard), stroke: C.ink, strokeThickness: 8 }).setOrigin(0.5).setDepth(DEPTH_FX).setVisible(false);
     const hp = Math.round(def.hp * this.stage.hpScale);
+    const r = kind === 'brute' || kind === 'malakor' ? def.radius * fit : def.radius;
+    shadow.setScale((r * 2.6) / 100, (r * 1.4) / 48);
     const e: Enemy = {
-      id: this.nextId++, kind, def, x, y, kx: 0, ky: 0, hp, maxHp: hp, r: def.radius, img, shadow, bar, warn,
+      id: this.nextId++, kind, def, x, y, kx: 0, ky: 0, hp, maxHp: hp, r, img, shadow, bar, warn,
       state: 'warp', t: 0.7, cd: 0.8 + Math.random() * 0.8,
       kbMult: kind === 'brute' ? 0.2 : kind === 'malakor' ? 0.04 : 1,
       scale, hover: kind === 'drone' ? 70 : 0, walkT: 0, flash: 0, boss: kind === 'brute' || kind === 'malakor',
@@ -1016,7 +1020,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** Returns true if the hit landed (not blocked / dodged). */
-  private hurtHero(dmg: number, sx: number, sy: number, heavy = false): boolean {
+  private hurtHero(dmg: number, sx: number, sy: number, heavy = false, src = '?'): boolean {
     const hr = this.hero;
     if (this.phase === 'won' || this.phase === 'lost') return false;
     if (hr.invuln > 0 || hr.dashT > 0) return false;
@@ -1047,6 +1051,7 @@ export class BattleScene extends Phaser.Scene {
     }
     hr.hp -= dmg;
     this.stats.hitsTaken++;
+    this.stats.hitBy[src] = (this.stats.hitBy[src] ?? 0) + 1;
     hr.invuln = 1.3;
     hr.kx += (dx / l) * 520;
     hr.ky += (dy / l) * 520;
@@ -1239,7 +1244,7 @@ export class BattleScene extends Phaser.Scene {
           const sl = this.add.image(e.x + th.ux * 40, e.y - 60 + th.uy * 30, 'slash').setRotation(a + Math.PI / 4).setScale(0.5).setTint(hex(C.red)).setDepth(e.y + 5);
           this.tweens.add({ targets: sl, alpha: 0, duration: 160, onComplete: () => sl.destroy() });
           sfx.swing();
-          if (th.d < 108 + e.r * 0.2) this.hurtHero(1, e.x, e.y);
+          if (th.d < 108 + e.r * 0.2) this.hurtHero(1, e.x, e.y, false, 'pirate');
         }
         return [0, 0];
       case 'recover':
@@ -1300,7 +1305,7 @@ export class BattleScene extends Phaser.Scene {
       case 'charge': {
         if (Phaser.Math.Distance.Between(e.x, e.y, this.hero.x, this.hero.y) < e.r + 34) {
           const blocked = this.hero.blocking;
-          if (this.hurtHero(1, e.x, e.y) || blocked) {
+          if (this.hurtHero(1, e.x, e.y, false, 'drone') || blocked) {
             e.state = 'recover';
             e.t = 0.7;
             e.kx = -e.tx * 300;
@@ -1355,7 +1360,7 @@ export class BattleScene extends Phaser.Scene {
         }
         return [0, 0];
       case 'charge': {
-        if (Phaser.Math.Distance.Between(e.x, e.y, this.hero.x, this.hero.y) < e.r + 36) this.hurtHero(1, e.x, e.y, true);
+        if (Phaser.Math.Distance.Between(e.x, e.y, this.hero.x, this.hero.y) < e.r + 36) this.hurtHero(1, e.x, e.y, true, 'charge');
         const nearWall = e.x <= X0 + e.r || e.x >= X1 - e.r || e.y <= this.enemyMinY(e) + 10 || e.y >= this.arenaBottom(this.waveIx) - 30;
         if (e.t <= 0 || (nearWall && e.t < 0.6)) {
           e.state = 'recover';
@@ -1415,13 +1420,13 @@ export class BattleScene extends Phaser.Scene {
       case 'windup':
         if (e.t <= 0) {
           if (e.tx === 1) {
-            const shots = e.phase === 1 ? 5 : e.phase === 2 ? 7 : 9;
+            const shots = e.phase === 1 ? 3 : e.phase === 2 ? 5 : 7;
             const fire = () => {
               const t2 = this.toHero(e);
               const base = Math.atan2(t2.uy, t2.ux);
               for (let i = 0; i < shots; i++) {
                 const a = base + ((i - (shots - 1) / 2) * Phaser.Math.DegToRad(64)) / (shots - 1);
-                this.enemyBolt(e.x + (t2.ux < 0 ? -90 : 90), e.y, Math.cos(a), Math.sin(a), 320);
+                this.enemyBolt(e.x + (t2.ux < 0 ? -90 : 90), e.y, Math.cos(a), Math.sin(a), 270);
               }
             };
             fire();
@@ -1454,8 +1459,8 @@ export class BattleScene extends Phaser.Scene {
             this.windup(e, tt, false);
             this.tweens.add({ targets: e.img, y: e.img.y - 30, yoyo: true, duration: tt * 500 });
           } else if (k === 'cleaver') {
-            this.addHazard({ kind: 'wedge', x: e.x, y: e.y, r: 330, ang: Math.atan2(th.uy, th.ux), spread: 58, t: 0.85 });
-            this.windup(e, 0.85, false);
+            this.addHazard({ kind: 'wedge', x: e.x, y: e.y, r: 300, ang: Math.atan2(th.uy, th.ux), spread: 45, t: 1.1 });
+            this.windup(e, 1.1, false);
           } else {
             this.windup(e, 0.6, false);
             e.tx = 1; // volley
@@ -1542,7 +1547,7 @@ export class BattleScene extends Phaser.Scene {
             }
       } else if (!dead && b.owner === 'enemy' && this.hero.dashT <= 0) {
         if (Phaser.Math.Distance.Between(b.x, b.y, this.hero.x, this.hero.y) < 30 + b.r) {
-          this.hurtHero(b.dmg, b.x - b.vx * 0.1, b.y - b.vy * 0.1);
+          this.hurtHero(b.dmg, b.x - b.vx * 0.1, b.y - b.vy * 0.1, false, 'bolt');
           dead = true;
         }
       }
@@ -1617,7 +1622,7 @@ export class BattleScene extends Phaser.Scene {
       }
       if (hz.t <= 0) {
         if (hz.hurts) {
-          if (this.inHazard(hz, this.hero.x, this.hero.y)) this.hurtHero(1, hz.x, hz.y, true);
+          if (this.inHazard(hz, this.hero.x, this.hero.y)) this.hurtHero(1, hz.x, hz.y, true, hz.kind);
           if (hz.kind === 'ring') {
             this.shockRing(hz.x, hz.y, hz.r, C.hazard);
             this.burst(hz.x, hz.y, 6, C.hazard);
