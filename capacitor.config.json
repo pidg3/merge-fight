@@ -1,0 +1,8 @@
+{
+  "appId": "com.mergefight.game",
+  "appName": "Merge Fight",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#1b1035"
+  }
+}
