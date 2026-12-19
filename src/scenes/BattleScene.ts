@@ -1,11 +1,11 @@
 import Phaser from 'phaser';
 import { C, hex } from '../art/palette.ts';
 import { PART_IDS, itemDef, itemStats } from '../data/items.ts';
-import { ENEMIES, STAGE_ORDER, stageDef, type EnemyDefinition } from '../data/stages.ts';
+import { ENEMIES, STAGE_ORDER, isBossKind, sectorDef, stageDef, type EnemyDefinition } from '../data/stages.ts';
 import type { EnemyKind, StageDefinition } from '../data/types.ts';
 import { computeLoadout } from '../state/grid.ts';
 import { game } from '../state/session.ts';
-import { completeStage, type BattleLoot, type StageClearSummary } from '../state/store.ts';
+import { completeStage, settleAmmo, totalAmmo, type BattleLoot, type StageClearSummary } from '../state/store.ts';
 import { sfx } from '../sound.ts';
 import { FONT_UI, H, W, textStyle, titleStyle } from '../ui/theme.ts';
 import { button, panel } from '../ui/widgets.ts';
@@ -47,6 +47,8 @@ interface Hero {
   shieldBroken: number;
   blocking: boolean;
   special: number;
+  /** Seconds left of being slowed by ice. */
+  chill: number;
   swingT: number;
   swingDir: number;
   gunT: number;
@@ -90,6 +92,8 @@ interface Enemy {
   tx: number; // attack target / charge direction
   ty: number;
   hits: number;
+  /** Which attack a boss is winding up. */
+  mode: string;
 }
 
 interface Bolt {
@@ -102,9 +106,10 @@ interface Bolt {
   dmg: number;
   life: number;
   r: number;
+  fx?: 'ice' | 'acid';
 }
 
-type PickupKind = 'cell1' | 'cell5' | 'coin' | 'heart' | 'part' | 'crystal';
+type PickupKind = 'cell1' | 'cell5' | 'coin' | 'heart' | 'part' | 'crystal' | 'ammo';
 interface Pickup {
   kind: PickupKind;
   x: number;
@@ -139,6 +144,7 @@ interface Hazard {
   total: number;
   g: Phaser.GameObjects.Graphics;
   hurts: boolean;
+  fx?: 'ice' | 'acid';
 }
 
 interface SpawnJob {
@@ -159,6 +165,16 @@ const WEAPON_GEOM: Record<string, WeaponGeom> = {
   stun_axe: { originX: 0.27, originY: 0.86, scale: 0.46, baseAngle: -30 },
   plasma_axe: { originX: 0.27, originY: 0.86, scale: 0.5, baseAngle: -30 },
 };
+/** Per-sector look for the battle corridor. */
+const SECTOR_THEME: Record<number, { floor: number; wall: number; puddle: number | null; prop: string | null }> = {
+  1: { floor: 0xffffff, wall: 0xffffff, puddle: null, prop: null },
+  2: { floor: 0xb9d8ff, wall: 0xa6ccf5, puddle: 0xeaf8ff, prop: 'map_ice' },
+  3: { floor: 0xc8a4e6, wall: 0xa886cc, puddle: 0x8fdc3a, prop: 'map_egg' },
+};
+
+/** Enemies with two walk frames (enemy_<kind>_0 / _1). */
+const ANIMATED: EnemyKind[] = ['pirate', 'gunner', 'bomber', 'swarmer'];
+
 const DEFAULT_GEOM: WeaponGeom = { originX: 0.5, originY: 0.8, scale: 0.36, baseAngle: 0 };
 
 type ToHero = { dx: number; dy: number; d: number; ux: number; uy: number };
@@ -201,6 +217,12 @@ export class BattleScene extends Phaser.Scene {
   private ranged: { dmg: number; rate: number; range: number; defId: string } | null = null;
   private blockCost = 0;
   private heroSpeed = BASE_SPEED;
+  // blaster ammo (from the backpack's ammo packs)
+  private ammo = 0;
+  private ammoStart = 0;
+  private ammoUsed = 0;
+  private ammoSettled = false;
+  private noAmmoT = 0;
   private goArrow?: Phaser.GameObjects.Container;
   // HUD
   private hearts: Phaser.GameObjects.Image[] = [];
@@ -234,6 +256,11 @@ export class BattleScene extends Phaser.Scene {
     this.freezeMs = 0;
     this.paused = false;
     this.loot = { credits: 0, crystals: 0, parts: [] };
+    this.ammoStart = totalAmmo(game.state);
+    this.ammo = this.ammoStart;
+    this.ammoUsed = 0;
+    this.ammoSettled = false;
+    this.noAmmoT = 0;
     this.bossBar = undefined;
     this.goArrow = undefined;
     this.hearts = [];
@@ -306,11 +333,17 @@ export class BattleScene extends Phaser.Scene {
   private buildWorld(): void {
     const boss = this.stage.type !== 'normal';
     const floorKey = boss ? 'arena_floor' : 'floor';
-    this.add.tileSprite(X0 - 8, 0, X1 - X0 + 16, this.worldH, floorKey).setOrigin(0, 0).setDepth(-1000);
+    const theme = SECTOR_THEME[this.stage.sector] ?? SECTOR_THEME[1]!;
+    const floor = this.add.tileSprite(X0 - 8, 0, X1 - X0 + 16, this.worldH, floorKey).setOrigin(0, 0).setDepth(-1000);
     const shade = this.add.graphics().setDepth(-999);
     shade.fillStyle(0x000000, 0.18).fillRect(X0 - 8, 0, 40, this.worldH).fillRect(X1 - 32, 0, 40, this.worldH);
-    this.add.tileSprite(0, 0, X0, this.worldH, 'wall_l').setOrigin(0, 0).setDepth(-900);
-    this.add.tileSprite(X1, 0, W - X1, this.worldH, 'wall_r').setOrigin(0, 0).setDepth(-900);
+    const wl = this.add.tileSprite(0, 0, X0, this.worldH, 'wall_l').setOrigin(0, 0).setDepth(-900);
+    const wr = this.add.tileSprite(X1, 0, W - X1, this.worldH, 'wall_r').setOrigin(0, 0).setDepth(-900);
+    if (theme.floor !== 0xffffff) floor.setTint(theme.floor);
+    if (theme.wall !== 0xffffff) {
+      wl.setTint(theme.wall);
+      wr.setTint(theme.wall);
+    }
 
     // end bulkhead above the last arena
     const top = this.arenaTop(this.stage.waves.length - 1);
@@ -325,14 +358,27 @@ export class BattleScene extends Phaser.Scene {
     }
     door.fillStyle(hex(boss ? C.red : C.cyan), 1).fillCircle(W / 2 - 60, top - 130, 10).fillCircle(W / 2 + 60, top - 130, 10);
 
-    // floor decals per arena (vents, scorch marks)
+    // floor decals per arena (vents, scorch marks; snow and ice on the Frost Moon; goo and eggs in the Hive)
     const rnd = new Phaser.Math.RandomDataGenerator([this.stage.id]);
     for (let i = 0; i < this.stage.waves.length; i++) {
       const g = this.add.graphics().setDepth(-990);
+      if (theme.prop) {
+        for (let k = 0; k < 3; k++) {
+          const left = rnd.frac() < 0.5;
+          const x = left ? X0 + 26 : X1 - 26;
+          const y = rnd.between(this.arenaTop(i) + 120, this.arenaBottom(i) - 60);
+          this.add.image(x, y, theme.prop).setOrigin(0.5, 0.92).setScale(0.42 + rnd.frac() * 0.15).setFlipX(!left).setDepth(y);
+        }
+      }
       for (let k = 0; k < 4; k++) {
         const x = rnd.between(X0 + 60, X1 - 60);
         const y = rnd.between(this.arenaTop(i) + 80, this.arenaBottom(i) - 80);
-        if (rnd.frac() < 0.5) {
+        if (theme.puddle !== null && rnd.frac() < 0.6) {
+          const pw = rnd.between(80, 150);
+          const ph = rnd.between(36, 64);
+          g.fillStyle(theme.puddle, 0.55).fillEllipse(x, y, pw, ph);
+          g.fillStyle(0xffffff, 0.25).fillEllipse(x - pw * 0.15, y - ph * 0.15, pw * 0.4, ph * 0.3);
+        } else if (rnd.frac() < 0.5) {
           g.fillStyle(0x000000, 0.22).fillEllipse(x, y, rnd.between(60, 120), rnd.between(30, 60));
         } else {
           g.fillStyle(hex(C.steel800), 0.9).fillRoundedRect(x - 40, y - 18, 80, 36, 6);
@@ -390,19 +436,38 @@ export class BattleScene extends Phaser.Scene {
       invuln: 0, dashT: 0, dashCd: 0, dvx: 0, dvy: 0,
       atkCd: 0, combo: 0, comboT: 0, shootCd: 0,
       shield: 100, shieldBroken: 0, blocking: false,
-      special: 0, swingT: 0, swingDir: 1, gunT: 0, walkT: 0, moving: false,
+      special: 0, chill: 0, swingT: 0, swingDir: 1, gunT: 0, walkT: 0, moving: false,
       img, shadow, weapon, gun, shieldImg, aura,
     };
     if (!this.ranged) this.controls.setEnabled('shoot', false);
+    this.refreshAmmo();
     if (!this.blockCost) this.controls.setEnabled('block', false);
+  }
+
+  private refreshAmmo(): void {
+    if (!this.ranged) {
+      this.controls.setBadge('shoot', null);
+      return;
+    }
+    this.controls.setEnabled('shoot', this.ammo > 0);
+    this.controls.setBadge('shoot', `${this.ammo}`, this.ammo > 0 ? C.gold : C.red);
+  }
+
+  /** Write the ammo left back into the backpack (once per fight). Found ammo only counts if you win. */
+  private settleAmmoOnce(won: boolean): void {
+    if (this.ammoSettled) return;
+    this.ammoSettled = true;
+    settleAmmo(game.state, won ? this.ammo : Math.max(0, this.ammoStart - this.ammoUsed));
+    game.save();
   }
 
   private buildHud(): void {
     const g = this.add.graphics().setScrollFactor(0).setDepth(DEPTH_HUD);
     g.fillStyle(hex(C.ink), 0.82).fillRect(0, 0, W, HUD_TOP - 12);
     g.fillStyle(hex(C.steel600), 1).fillRect(0, HUD_TOP - 14, W, 4);
+    const step = this.hero.maxHp > 8 ? 40 : 44;
     for (let i = 0; i < this.hero.maxHp; i++) {
-      this.hearts.push(this.add.image(42 + i * 44, 40, 'heart').setDisplaySize(42, 38).setScrollFactor(0).setDepth(DEPTH_HUD + 1));
+      this.hearts.push(this.add.image(40 + i * step, 40, 'heart').setDisplaySize(step - 2, (step - 2) * 0.9).setScrollFactor(0).setDepth(DEPTH_HUD + 1));
     }
     this.add.text(30, 85, 'SUPER', textStyle(17, C.gold)).setOrigin(0, 0.5).setScrollFactor(0).setDepth(DEPTH_HUD + 1);
     this.meter = this.add.graphics().setScrollFactor(0).setDepth(DEPTH_HUD + 1);
@@ -459,8 +524,8 @@ export class BattleScene extends Phaser.Scene {
     if (!wave) return;
     const list: EnemyKind[] = [];
     for (const e of wave.enemies) for (let k = 0; k < e.count; k++) list.push(e.enemyId);
-    const small = list.filter((k) => k !== 'brute' && k !== 'malakor');
-    const bosses = list.filter((k) => k === 'brute' || k === 'malakor');
+    const small = list.filter((k) => !isBossKind(k));
+    const bosses = list.filter((k) => isBossKind(k));
     let t = bosses.length ? 2.4 : 0.2;
     for (const k of bosses) this.jobs.push({ at: 0.3, run: () => this.spawnBoss(k), enemy: true });
     for (const k of small) {
@@ -526,7 +591,7 @@ export class BattleScene extends Phaser.Scene {
     this.waveIx = next;
     this.setGate(next, false);
     this.hero.y = Math.min(this.hero.y, this.arenaBottom(next) - 60);
-    const bossWave = this.stage.waves[next]?.enemies.some((e) => e.enemyId === 'brute' || e.enemyId === 'malakor');
+    const bossWave = this.stage.waves[next]?.enemies.some((e) => isBossKind(e.enemyId));
     this.banner(bossWave ? 'BOSS WAVE' : `WAVE ${next + 1}`, '', C.cyan);
     this.refreshHud();
     this.time.delayedCall(700, () => this.startWave(next));
@@ -546,23 +611,24 @@ export class BattleScene extends Phaser.Scene {
 
   private makeEnemy(kind: EnemyKind, x: number, y: number): Enemy {
     const def = ENEMIES[kind];
-    const tex = kind === 'pirate' || kind === 'gunner' ? `enemy_${kind}_0` : `enemy_${kind}`;
+    const tex = ANIMATED.includes(kind) ? `enemy_${kind}_0` : `enemy_${kind}`;
     // bosses shrink a little on short (16:9) screens so the arena isn't all boss
     const fit = Phaser.Math.Clamp(this.arenaH / 1050, 0.75, 1);
-    const scale = kind === 'brute' ? 0.95 * fit : kind === 'malakor' ? 0.86 * fit : 0.78;
+    const boss = !!def.boss;
+    const scale = boss ? (def.scale ?? 0.9) * fit : kind === 'swarmer' ? 0.72 : 0.78;
     const shadow = this.add.image(x, y, 'shadow').setScale((def.radius * 2.6) / 100, (def.radius * 1.4) / 48);
     const img = this.add.image(x, y, tex).setOrigin(0.5, 0.95).setScale(scale);
     const bar = this.add.graphics().setDepth(DEPTH_FX - 10);
     const warn = this.add.text(x, y, '!', { ...titleStyle(54, C.hazard), stroke: C.ink, strokeThickness: 8 }).setOrigin(0.5).setDepth(DEPTH_FX).setVisible(false);
     const hp = Math.round(def.hp * this.stage.hpScale);
-    const r = kind === 'brute' || kind === 'malakor' ? def.radius * fit : def.radius;
+    const r = boss ? def.radius * fit : def.radius;
     shadow.setScale((r * 2.6) / 100, (r * 1.4) / 48);
     const e: Enemy = {
       id: this.nextId++, kind, def, x, y, kx: 0, ky: 0, hp, maxHp: hp, r, img, shadow, bar, warn,
       state: 'warp', t: 0.7, cd: 0.8 + Math.random() * 0.8,
-      kbMult: kind === 'brute' ? 0.2 : kind === 'malakor' ? 0.04 : 1,
-      scale, hover: kind === 'drone' ? 70 : 0, walkT: 0, flash: 0, boss: kind === 'brute' || kind === 'malakor',
-      phase: 1, attackIx: 0, orbit: Math.random() * Math.PI * 2, tx: 0, ty: 0, hits: 0,
+      kbMult: def.boss === 'mini' ? 0.2 : def.boss === 'final' ? 0.04 : 1,
+      scale, hover: kind === 'drone' ? 70 : kind === 'swarmer' ? 34 : 0, walkT: 0, flash: 0, boss,
+      phase: 1, attackIx: 0, orbit: Math.random() * Math.PI * 2, tx: 0, ty: 0, hits: 0, mode: '',
     };
     this.enemies.push(e);
     return e;
@@ -586,7 +652,7 @@ export class BattleScene extends Phaser.Scene {
   private spawnBoss(kind: EnemyKind): void {
     const top = this.arenaTop(this.waveIx);
     const x = W / 2;
-    const y = top + Math.max(this.arenaH * 0.3, kind === 'malakor' ? 420 : 340);
+    const y = top + Math.max(this.arenaH * 0.3, ENEMIES[kind].boss === 'final' ? 420 : 340);
     const e = this.makeEnemy(kind, x, y);
     e.state = 'warp';
     e.t = 1.6;
@@ -609,9 +675,9 @@ export class BattleScene extends Phaser.Scene {
       },
     });
     this.tweens.add({ targets: e.shadow, scaleX: sx, scaleY: sy, duration: 950 });
-    const name = kind === 'malakor' ? 'OVERLORD MALAKOR' : 'SCRAPJAW';
-    this.time.delayedCall(900, () => this.banner(name, kind === 'malakor' ? 'Dodge the red warnings!' : 'Mini-boss!', C.red));
-    this.makeBossBar(e, name, kind === 'malakor' ? 4 : 3);
+    const name = e.def.name.toUpperCase();
+    this.time.delayedCall(900, () => this.banner(name, e.def.tip ?? 'Boss!', C.red));
+    this.makeBossBar(e, name, e.def.segs ?? 3);
   }
 
   private spawnCrate(): void {
@@ -644,9 +710,9 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private dropPickup(kind: PickupKind, x: number, y: number, value = 1, partId?: string): void {
-    const tex = kind === 'heart' ? 'heart' : kind === 'crystal' ? 'crystal' : kind === 'part' ? `item_${partId}` : 'coin';
+    const tex = kind === 'heart' ? 'heart' : kind === 'crystal' ? 'crystal' : kind === 'part' ? `item_${partId}` : kind === 'ammo' ? 'item_ammo_pack' : 'coin';
     const img = this.add.image(x, y, tex).setOrigin(0.5, 0.9);
-    img.setScale(kind === 'coin' ? 0.8 : kind === 'part' ? 0.5 : 0.85);
+    img.setScale(kind === 'coin' ? 0.8 : kind === 'part' ? 0.5 : kind === 'ammo' ? 0.45 : 0.85);
     const a = Math.random() * Math.PI * 2;
     const sp = 140 + Math.random() * 160;
     this.pickups.push({ kind, x, y, img, life: Infinity, value, partId, age: 0, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.7 });
@@ -749,13 +815,15 @@ export class BattleScene extends Phaser.Scene {
     hr.swingT = Math.max(0, hr.swingT - dt);
     hr.gunT = Math.max(0, hr.gunT - dt);
     hr.shieldBroken = Math.max(0, hr.shieldBroken - dt);
+    hr.chill = Math.max(0, hr.chill - dt);
+    this.noAmmoT = Math.max(0, this.noAmmoT - dt);
     if (this.phase === 'lost') return;
 
     let vx = 0;
     let vy = 0;
     if (inp) {
       hr.blocking = inp.block && this.blockCost > 0 && hr.shieldBroken <= 0 && hr.dashT <= 0;
-      const spd = this.heroSpeed * (hr.blocking ? 0.45 : 1) * (hr.swingT > 0 ? 0.6 : 1);
+      const spd = this.heroSpeed * (hr.blocking ? 0.45 : 1) * (hr.swingT > 0 ? 0.6 : 1) * (hr.chill > 0 ? 0.55 : 1);
       vx = inp.mx * spd;
       vy = inp.my * spd;
       if ((inp.mx || inp.my) && !hr.blocking && hr.swingT <= 0) {
@@ -765,7 +833,14 @@ export class BattleScene extends Phaser.Scene {
       }
       if (inp.dash && hr.dashCd <= 0 && hr.dashT <= 0) this.heroDash(inp);
       if (inp.attack && !hr.blocking && hr.atkCd <= 0 && hr.dashT <= 0) this.heroAttack();
-      if (inp.shoot && this.ranged && !hr.blocking && hr.shootCd <= 0 && hr.dashT <= 0 && hr.swingT <= 0) this.heroShoot();
+      if (inp.shoot && this.ranged && !hr.blocking && hr.shootCd <= 0 && hr.dashT <= 0 && hr.swingT <= 0) {
+        if (this.ammo > 0) this.heroShoot();
+        else if (this.noAmmoT <= 0) {
+          this.noAmmoT = 1.2;
+          sfx.deny();
+          this.worldText(hr.x, hr.y - 180, 'NO AMMO!', C.red, 30);
+        }
+      }
     } else hr.blocking = false;
 
     if (hr.blocking) hr.shield = Math.max(0, hr.shield - 4 * dt);
@@ -811,6 +886,8 @@ export class BattleScene extends Phaser.Scene {
     hr.shadow.setPosition(hr.x, hr.y).setDepth(hr.y - 2);
     const blink = hr.invuln > 0 && hr.dashT <= 0 && Math.floor(this.clock * 16) % 2 === 0;
     hr.img.setAlpha(blink ? 0.35 : 1);
+    if (hr.chill > 0) hr.img.setTint(0x9fdcff);
+    else hr.img.clearTint();
 
     if (hr.weapon) {
       const geo = WEAPON_GEOM[this.melee.defId] ?? DEFAULT_GEOM;
@@ -1009,6 +1086,9 @@ export class BattleScene extends Phaser.Scene {
     if (tgt) this.faceTo(tgt.x, tgt.y);
     hr.shootCd = 1 / rg.rate;
     hr.gunT = 0.3;
+    this.ammo--;
+    this.ammoUsed++;
+    this.refreshAmmo();
     const sp = 900;
     const x = hr.x + hr.fx * 60;
     const y = hr.y + hr.fy * 30;
@@ -1099,7 +1179,7 @@ export class BattleScene extends Phaser.Scene {
     e.bar.destroy();
     const img = e.img;
     const sh = e.shadow;
-    this.burst(e.x, e.y - e.hover - 40, e.boss ? 26 : 8, e.kind === 'drone' ? C.steel300 : C.hazard);
+    this.burst(e.x, e.y - e.hover - 40, e.boss ? 26 : 8, this.enemyColor(e.kind));
     if (e.boss) {
       this.cameras.main.shake(600, 0.02);
       this.cameras.main.flash(200, 255, 255, 255);
@@ -1126,7 +1206,27 @@ export class BattleScene extends Phaser.Scene {
     });
     this.tweens.add({ targets: sh, alpha: 0, duration: 380, onComplete: () => sh.destroy() });
     if (e.def.credits > 0) this.dropCoins(e.x, e.y, e.def.credits);
-    if (e.kind === 'brute') this.dropPickup('crystal', e.x, e.y);
+    if (e.def.boss === 'mini') this.dropPickup('crystal', e.x, e.y);
+    if (this.ranged && (e.kind === 'gunner' || e.kind === 'ice_bot') && Math.random() < 0.25) this.dropPickup('ammo', e.x, e.y, 3);
+  }
+
+  private enemyColor(kind: EnemyKind): string {
+    switch (kind) {
+      case 'drone':
+        return C.steel300;
+      case 'ice_bot':
+      case 'frostjaw':
+      case 'warden':
+      case 'bomber':
+        return C.cyan;
+      case 'swarmer':
+      case 'spitter':
+      case 'toxijaw':
+      case 'queen':
+        return C.green;
+      default:
+        return C.hazard;
+    }
   }
 
   private toHero(e: Enemy): ToHero {
@@ -1175,6 +1275,28 @@ export class BattleScene extends Phaser.Scene {
         case 'malakor':
           [vx, vy] = this.aiMalakor(e, th, spd);
           break;
+        case 'bomber':
+          [vx, vy] = this.aiBomber(e, th, spd);
+          break;
+        case 'ice_bot':
+          [vx, vy] = this.aiIceBot(e, th, spd);
+          break;
+        case 'frostjaw':
+        case 'toxijaw':
+          [vx, vy] = this.aiBrute(e, th, spd);
+          break;
+        case 'warden':
+          [vx, vy] = this.aiWarden(e, th, spd);
+          break;
+        case 'swarmer':
+          [vx, vy] = this.aiSwarmer(e, th, spd, dt);
+          break;
+        case 'spitter':
+          [vx, vy] = this.aiSpitter(e, th, spd);
+          break;
+        case 'queen':
+          [vx, vy] = this.aiQueen(e, th, spd);
+          break;
       }
     }
     if ((e.state as EState) === 'dead') return;
@@ -1199,12 +1321,16 @@ export class BattleScene extends Phaser.Scene {
   private renderEnemy(e: Enemy, dt: number, moving: boolean): void {
     if (moving) e.walkT += dt;
     const hr = this.hero;
-    if (e.kind === 'pirate' || e.kind === 'gunner') {
+    if (e.kind === 'swarmer') {
+      e.img.setTexture(`enemy_swarmer_${Math.floor(this.clock * 18 + e.id) % 2}`);
+    } else if (ANIMATED.includes(e.kind)) {
       const f = moving && Math.floor(e.walkT * 6) % 2 ? 1 : 0;
       e.img.setTexture(`enemy_${e.kind}_${f}`);
     }
-    if (e.kind !== 'drone' && e.state !== 'charge') e.img.setFlipX(hr.x < e.x);
-    const bob = e.kind === 'drone' ? Math.sin(this.clock * 5 + e.id) * 8 : moving ? Math.abs(Math.sin(e.walkT * 12)) * -3 : 0;
+    if (e.kind === 'swarmer' && e.state === 'charge') e.img.setFlipX(e.tx < 0);
+    else if (e.kind !== 'drone' && e.state !== 'charge') e.img.setFlipX(hr.x < e.x);
+    const flyer = e.kind === 'drone' || e.kind === 'swarmer';
+    const bob = flyer ? Math.sin(this.clock * (e.kind === 'swarmer' ? 9 : 5) + e.id) * 8 : moving ? Math.abs(Math.sin(e.walkT * 12)) * -3 : 0;
     if (!(e.state === 'warp' && e.boss)) e.img.setPosition(e.x, e.y - e.hover + bob);
     e.img.setDepth(e.y);
     e.shadow.setPosition(e.x, e.y).setDepth(e.y - 2);
@@ -1380,6 +1506,25 @@ export class BattleScene extends Phaser.Scene {
         return [0, 0];
       default: {
         e.state = 'chase';
+        if (e.cd <= 0 && e.kind !== 'brute' && e.attackIx % 3 === 2) {
+          // Frostjaw / Toxijaw special: ice spikes or a trail of acid puddles
+          e.attackIx++;
+          this.windup(e, 0.9, false);
+          e.tx = 0;
+          e.ty = 0;
+          if (e.kind === 'frostjaw') {
+            const base = Math.atan2(th.uy, th.ux);
+            for (const off of [-0.38, 0, 0.38]) this.addHazard({ kind: 'line', x: e.x, y: e.y, r: 560, ang: base + off, w: 60, t: 1.0, fx: 'ice' });
+          } else {
+            const reach = Math.min(Math.max(th.d, 200), 520);
+            for (let i = 1; i <= 4; i++) {
+              const d = (reach * i) / 4;
+              this.addHazard({ kind: 'ring', x: Phaser.Math.Clamp(e.x + th.ux * d, X0 + 40, X1 - 40), y: e.y + th.uy * d, r: 82, t: 0.75 + i * 0.2, fx: 'acid' });
+            }
+          }
+          sfx.warn();
+          return [0, 0];
+        }
         if (e.cd <= 0) {
           if (th.d < 230 || e.attackIx % 2 === 0) {
             e.attackIx++;
@@ -1477,13 +1622,342 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  // ---------------------------------------------------------------- frost moon & hive AIs
+
+  /** Throw something in an arc that lands on (tx, ty) and explodes as a ring hazard. */
+  private lob(x: number, y: number, tx: number, ty: number, tex: string, flight: number, r: number, fx?: Hazard['fx']): void {
+    const b = this.moveBounds();
+    tx = Phaser.Math.Clamp(tx, b.minX, b.maxX);
+    ty = Phaser.Math.Clamp(ty, b.minY - 60, b.maxY);
+    this.addHazard({ kind: 'ring', x: tx, y: ty, r, t: flight + 0.3, fx });
+    const img = this.add.image(x, y - 90, tex).setDepth(DEPTH_FX - 5).setScale(1.1);
+    const o = { p: 0 };
+    this.tweens.add({
+      targets: o,
+      p: 1,
+      duration: flight * 1000,
+      onUpdate: () => {
+        const px = Phaser.Math.Linear(x, tx, o.p);
+        const py = Phaser.Math.Linear(y - 90, ty - 20, o.p) - Math.sin(o.p * Math.PI) * 220;
+        img.setPosition(px, py).setRotation(o.p * 8);
+      },
+      onComplete: () => img.destroy(),
+    });
+    sfx.dash();
+  }
+
+  /** Keep a comfortable distance from the hero, strafing sideways in between. */
+  private keepRange(e: Enemy, th: ToHero, spd: number, near: number, far: number): [number, number] {
+    if (th.d < near) return [-th.ux * spd, -th.uy * spd];
+    if (th.d > far) return [th.ux * spd, th.uy * spd];
+    const side = e.id % 2 ? 1 : -1;
+    return [-th.uy * spd * 0.5 * side, th.ux * spd * 0.5 * side];
+  }
+
+  private aiBomber(e: Enemy, th: ToHero, spd: number): [number, number] {
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          e.warn.setVisible(false);
+          e.state = 'recover';
+          e.t = 0.4;
+          e.cd = 2.6 + Math.random() * 1.0;
+          this.lob(e.x + (th.ux < 0 ? -30 : 30), e.y, this.hero.x, this.hero.y, 'grenade', 0.85, 95);
+        }
+        return [0, 0];
+      case 'recover':
+        if (e.t <= 0) e.state = 'chase';
+        return [0, 0];
+      default:
+        e.state = 'chase';
+        if (e.cd <= 0 && th.d < 620) {
+          this.windup(e, 0.5);
+          return [0, 0];
+        }
+        return this.keepRange(e, th, spd, 260, 430);
+    }
+  }
+
+  private aiIceBot(e: Enemy, th: ToHero, spd: number): [number, number] {
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          e.warn.setVisible(false);
+          e.state = 'recover';
+          e.t = 0.4;
+          e.cd = 2.4 + Math.random() * 0.8;
+          const base = Math.atan2(th.uy, th.ux);
+          for (const off of [-0.32, 0, 0.32]) this.enemyBolt(e.x + th.ux * 40, e.y + th.uy * 20, Math.cos(base + off), Math.sin(base + off), 330, 'ice');
+        }
+        return [0, 0];
+      case 'recover':
+        if (e.t <= 0) e.state = 'chase';
+        return [0, 0];
+      default:
+        e.state = 'chase';
+        if (e.cd <= 0 && th.d < 600) {
+          this.windup(e, 0.7);
+          return [0, 0];
+        }
+        return this.keepRange(e, th, spd, 280, 460);
+    }
+  }
+
+  private aiSwarmer(e: Enemy, th: ToHero, spd: number, dt: number): [number, number] {
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          e.warn.setVisible(false);
+          e.state = 'charge';
+          e.t = 0.32;
+          e.tx = th.ux;
+          e.ty = th.uy;
+        }
+        return [0, 0];
+      case 'charge': {
+        if (Phaser.Math.Distance.Between(e.x, e.y, this.hero.x, this.hero.y) < e.r + 32) {
+          const blocked = this.hero.blocking;
+          if (this.hurtHero(1, e.x, e.y, false, 'swarmer') || blocked) {
+            e.state = 'recover';
+            e.t = 0.6;
+            e.kx = -e.tx * 320;
+            e.ky = -e.ty * 320;
+            return [0, 0];
+          }
+        }
+        if (e.t <= 0) {
+          e.state = 'recover';
+          e.t = 0.5;
+        }
+        return [e.tx * 600, e.ty * 600];
+      }
+      case 'recover':
+        if (e.t <= 0) {
+          e.state = 'chase';
+          e.cd = 1.4 + Math.random() * 1.3;
+        }
+        return [0, 0];
+      default: {
+        e.state = 'chase';
+        e.orbit += dt * 2.2 * (e.id % 2 ? 1 : -1);
+        const tx = this.hero.x + Math.cos(e.orbit) * 160;
+        const ty = this.hero.y + Math.sin(e.orbit) * 120;
+        const dx = tx - e.x;
+        const dy = ty - e.y;
+        const l = Math.hypot(dx, dy) || 1;
+        if (e.cd <= 0 && th.d < 260) {
+          this.windup(e, 0.4);
+          return [0, 0];
+        }
+        const k = Math.min(1, l / 50);
+        return [(dx / l) * spd * k, (dy / l) * spd * k];
+      }
+    }
+  }
+
+  private aiSpitter(e: Enemy, th: ToHero, spd: number): [number, number] {
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          e.warn.setVisible(false);
+          e.state = 'recover';
+          e.t = 0.5;
+          e.cd = 2.6 + Math.random() * 0.9;
+          this.lob(e.x + (th.ux < 0 ? -40 : 40), e.y - 40, this.hero.x, this.hero.y, 'bolt_acid', 0.8, 88, 'acid');
+        }
+        return [0, 0];
+      case 'recover':
+        if (e.t <= 0) e.state = 'chase';
+        return [0, 0];
+      default:
+        e.state = 'chase';
+        if (e.cd <= 0 && th.d < 650) {
+          this.windup(e, 0.7);
+          return [0, 0];
+        }
+        return this.keepRange(e, th, spd, 240, 480);
+    }
+  }
+
+  /** Shared boss bits: phase changes at 66% / 33% health that call for backup. */
+  private bossPhase(e: Enemy, titles: [string, string], sub: string, adds: (phase: number) => EnemyKind[]): void {
+    const frac = e.hp / e.maxHp;
+    const want = frac > 0.66 ? 1 : frac > 0.33 ? 2 : 3;
+    if (want <= e.phase) return;
+    e.phase = want;
+    this.banner(want === 2 ? titles[0] : titles[1], sub, C.red);
+    this.cameras.main.shake(400, 0.015);
+    sfx.slam();
+    adds(want).forEach((k, i) => this.time.delayedCall(i * 250, () => this.spawnEnemy(k)));
+  }
+
+  /** Spread of enemy bolts aimed at the hero. */
+  private fan(e: Enemy, shots: number, spreadDeg: number, speed: number, fx?: Bolt['fx']): void {
+    if ((e.state as EState) === 'dead' || this.phase !== 'fight') return;
+    const t2 = this.toHero(e);
+    const base = Math.atan2(t2.uy, t2.ux);
+    for (let i = 0; i < shots; i++) {
+      const a = shots === 1 ? base : base + ((i - (shots - 1) / 2) * Phaser.Math.DegToRad(spreadDeg)) / (shots - 1);
+      this.enemyBolt(e.x + (t2.ux < 0 ? -90 : 90), e.y, Math.cos(a), Math.sin(a), speed, fx);
+    }
+  }
+
+  private bossMove(th: ToHero, spd: number): [number, number] {
+    if (th.d > 260) return [th.ux * spd, th.uy * spd];
+    if (th.d < 170) return [-th.ux * spd * 0.6, -th.uy * spd * 0.6];
+    return [-th.uy * spd * 0.4, th.ux * spd * 0.4];
+  }
+
+  private aiWarden(e: Enemy, th: ToHero, spd: number): [number, number] {
+    this.bossPhase(e, ['THE WARDEN ROARS!', 'BLIZZARD!'], 'Ice bots incoming!', (p) => (p === 2 ? ['ice_bot'] : ['bomber', 'pirate']));
+    const cdBase = e.phase === 1 ? 1.7 : e.phase === 2 ? 1.3 : 1.0;
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          if (e.mode === 'shards') {
+            const shots = e.phase === 1 ? 3 : e.phase === 2 ? 5 : 6;
+            this.fan(e, shots, 70, 250, 'ice');
+            if (e.phase >= 3) this.time.delayedCall(600, () => this.fan(e, shots - 1, 60, 250, 'ice'));
+          }
+          e.mode = '';
+          e.state = 'recover';
+          e.t = 0.5;
+          e.cd = cdBase;
+        }
+        return [0, 0];
+      case 'recover':
+        if (e.t <= 0) e.state = 'chase';
+        return [0, 0];
+      default: {
+        e.state = 'chase';
+        if (e.cd > 0) return this.bossMove(th, spd);
+        const kinds = ['spikes', 'breath', 'slam', 'shards'] as const;
+        let k: string = kinds[e.attackIx % kinds.length] ?? 'slam';
+        if (k === 'breath' && th.d > 380) k = 'spikes';
+        e.attackIx++;
+        e.mode = k;
+        const ang = Math.atan2(th.uy, th.ux);
+        if (k === 'spikes') {
+          const n = e.phase + 2;
+          for (let i = 0; i < n; i++) {
+            const off = n === 1 ? 0 : -0.55 + (1.1 * i) / (n - 1);
+            this.addHazard({ kind: 'line', x: e.x, y: e.y, r: 720, ang: ang + off, w: 56, t: 1.1, fx: 'ice' });
+          }
+          this.windup(e, 1.1, false);
+        } else if (k === 'breath') {
+          this.addHazard({ kind: 'wedge', x: e.x, y: e.y, r: 360, ang, spread: 38, t: 1.0, fx: 'ice' });
+          this.windup(e, 1.0, false);
+          const gl = this.add.image(e.x + (th.ux < 0 ? -40 : 40), e.y - e.img.displayHeight * 0.7, 'glow').setTint(hex(C.cyan)).setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH_FX).setScale(0.3);
+          this.tweens.add({ targets: gl, scale: 1.6, alpha: 0.1, duration: 1000, onComplete: () => gl.destroy() });
+        } else if (k === 'slam') {
+          const tt = e.phase === 3 ? 0.95 : 1.1;
+          this.addHazard({ kind: 'ring', x: e.x, y: e.y, r: 230, t: tt, fx: 'ice' });
+          const b = this.moveBounds();
+          for (let i = 1; i < e.phase; i++) {
+            this.addHazard({ kind: 'ring', x: Phaser.Math.Clamp(this.hero.x + Phaser.Math.Between(-120, 120), b.minX, b.maxX), y: Phaser.Math.Clamp(this.hero.y + Phaser.Math.Between(-90, 90), b.minY, b.maxY), r: 130, t: tt + i * 0.2, fx: 'ice' });
+          }
+          this.windup(e, tt, false);
+          this.tweens.add({ targets: e.img, y: e.img.y - 30, yoyo: true, duration: tt * 500 });
+        } else {
+          this.windup(e, 0.6, false);
+          const gl = this.add.image(e.x + (th.ux < 0 ? -90 : 90), e.y - 210, 'glow').setTint(hex(C.cyan)).setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH_FX).setScale(0.3);
+          this.tweens.add({ targets: gl, scale: 1.3, alpha: 0.2, duration: 600, onComplete: () => gl.destroy() });
+        }
+        sfx.warn();
+        return [0, 0];
+      }
+    }
+  }
+
+  private aiQueen(e: Enemy, th: ToHero, spd: number): [number, number] {
+    this.bossPhase(e, ['THE QUEEN SCREECHES!', 'HIVE FRENZY!'], 'Her babies are coming!', (p) =>
+      p === 2 ? ['swarmer', 'swarmer', 'swarmer'] : ['swarmer', 'swarmer', 'swarmer', 'spitter'],
+    );
+    const cdBase = e.phase === 1 ? 1.6 : e.phase === 2 ? 1.25 : 0.95;
+    switch (e.state) {
+      case 'windup':
+        if (e.t <= 0) {
+          if (e.mode === 'charge') {
+            e.state = 'charge';
+            e.t = 0.75;
+            sfx.dash();
+            return [0, 0];
+          }
+          if (e.mode === 'spit') {
+            const shots = e.phase === 1 ? 3 : e.phase === 2 ? 5 : 7;
+            this.fan(e, shots, 64, 280, 'acid');
+            if (e.phase >= 2) this.time.delayedCall(500, () => this.fan(e, shots, 64, 280, 'acid'));
+          }
+          e.mode = '';
+          e.state = 'recover';
+          e.t = 0.5;
+          e.cd = cdBase;
+        }
+        return [0, 0];
+      case 'charge': {
+        if (Phaser.Math.Distance.Between(e.x, e.y, this.hero.x, this.hero.y) < e.r + 36) this.hurtHero(1, e.x, e.y, true, 'queen_charge');
+        const nearWall = e.x <= X0 + e.r || e.x >= X1 - e.r || e.y <= this.enemyMinY(e) + 10 || e.y >= this.arenaBottom(this.waveIx) - 30;
+        if (e.t <= 0 || (nearWall && e.t < 0.6)) {
+          e.mode = '';
+          e.state = 'recover';
+          e.t = 1.2;
+          e.cd = cdBase;
+          if (nearWall) {
+            this.cameras.main.shake(220, 0.012);
+            sfx.slam();
+            this.worldText(e.x, e.y - 300, 'DIZZY!', C.hazard, 30);
+          }
+          return [0, 0];
+        }
+        return [e.tx * 700, e.ty * 700];
+      }
+      case 'recover':
+        if (e.t <= 0) e.state = 'chase';
+        return [0, 0];
+      default: {
+        e.state = 'chase';
+        if (e.cd > 0) return this.bossMove(th, spd);
+        const kinds = ['rain', 'sweep', 'spit', 'charge'] as const;
+        let k: string = kinds[e.attackIx % kinds.length] ?? 'rain';
+        if (k === 'sweep' && th.d > 380) k = 'rain';
+        e.attackIx++;
+        e.mode = k;
+        if (k === 'rain') {
+          const b = this.moveBounds();
+          const n = 1 + e.phase * 2;
+          for (let i = 0; i < n; i++) {
+            const ox = i === 0 ? 0 : Phaser.Math.Between(-240, 240);
+            const oy = i === 0 ? 0 : Phaser.Math.Between(-180, 180);
+            this.addHazard({ kind: 'ring', x: Phaser.Math.Clamp(this.hero.x + ox, b.minX, b.maxX), y: Phaser.Math.Clamp(this.hero.y + oy, b.minY, b.maxY), r: 90, t: 1.0 + i * 0.12, fx: 'acid' });
+          }
+          this.windup(e, 0.9, false);
+        } else if (k === 'sweep') {
+          this.addHazard({ kind: 'wedge', x: e.x, y: e.y, r: 330, ang: Math.atan2(th.uy, th.ux), spread: 62, t: 1.1 });
+          this.windup(e, 1.1, false);
+        } else if (k === 'charge') {
+          e.tx = th.ux;
+          e.ty = th.uy;
+          e.img.setFlipX(th.ux < 0);
+          this.addHazard({ kind: 'line', x: e.x, y: e.y, r: 720, ang: Math.atan2(th.uy, th.ux), w: e.r * 2, t: 0.9, hurts: false });
+          this.windup(e, 0.9, false);
+        } else {
+          this.windup(e, 0.6, false);
+          const gl = this.add.image(e.x + (th.ux < 0 ? -90 : 90), e.y - 200, 'glow').setTint(hex(C.green)).setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH_FX).setScale(0.3);
+          this.tweens.add({ targets: gl, scale: 1.3, alpha: 0.2, duration: 600, onComplete: () => gl.destroy() });
+        }
+        sfx.warn();
+        return [0, 0];
+      }
+    }
+  }
+
   private separate(): void {
     const list = this.enemies.filter((e) => e.state !== 'dead' && e.state !== 'warp' && e.state !== 'charge');
     for (let i = 0; i < list.length; i++)
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i]!;
         const b = list[j]!;
-        if (a.kind === 'drone' || b.kind === 'drone') continue;
+        if (a.def.flying || b.def.flying || a.kind === 'swarmer' || b.kind === 'swarmer') continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const d = Math.hypot(dx, dy) || 0.01;
@@ -1499,7 +1973,7 @@ export class BattleScene extends Phaser.Scene {
         }
       }
     for (const e of list) {
-      if (e.kind === 'drone') continue;
+      if (e.kind === 'drone' || e.kind === 'swarmer') continue;
       const dx = e.x - this.hero.x;
       const dy = e.y - this.hero.y;
       const d = Math.hypot(dx, dy) || 0.01;
@@ -1513,10 +1987,19 @@ export class BattleScene extends Phaser.Scene {
 
   // ---------------------------------------------------------------- bolts & hazards
 
-  private enemyBolt(x: number, y: number, ux: number, uy: number, sp: number): void {
-    const img = this.add.image(x, y - 70, 'bolt_enemy').setScale(0.9);
-    this.bolts.push({ img, x, y, vx: ux * sp, vy: uy * sp, owner: 'enemy', dmg: 1, life: 3, r: 16 });
+  private enemyBolt(x: number, y: number, ux: number, uy: number, sp: number, fx?: Bolt['fx']): void {
+    const tex = fx === 'ice' ? 'bolt_ice' : fx === 'acid' ? 'bolt_acid' : 'bolt_enemy';
+    const img = this.add.image(x, y - 70, tex).setScale(fx === 'ice' ? 1.1 : 0.9);
+    if (fx === 'ice') img.setRotation(Math.atan2(uy, ux));
+    this.bolts.push({ img, x, y, vx: ux * sp, vy: uy * sp, owner: 'enemy', dmg: 1, life: 3, r: 16, fx });
     sfx.enemyShoot();
+  }
+
+  /** Ice slows the hero down for a moment (not when the hit was blocked or dodged). */
+  private chillHero(): void {
+    const hr = this.hero;
+    if (hr.chill <= 0) this.worldText(hr.x, hr.y - 200, 'FROZEN!', C.cyan, 26);
+    hr.chill = 1.2;
   }
 
   private updateBolts(dt: number): void {
@@ -1527,7 +2010,7 @@ export class BattleScene extends Phaser.Scene {
       b.y += b.vy * dt;
       b.life -= dt;
       b.img.setPosition(b.x, b.y - 70).setDepth(b.y + 3);
-      if (b.owner === 'enemy') b.img.rotation += dt * 10;
+      if (b.owner === 'enemy' && b.fx !== 'ice') b.img.rotation += dt * 10;
       let dead = b.life <= 0 || b.x < X0 - 20 || b.x > X1 + 20 || b.y < top || b.y > this.arenaBottom(this.waveIx) + 40;
       if (!dead && b.owner === 'hero') {
         for (const e of this.enemies) {
@@ -1547,21 +2030,22 @@ export class BattleScene extends Phaser.Scene {
             }
       } else if (!dead && b.owner === 'enemy' && this.hero.dashT <= 0) {
         if (Phaser.Math.Distance.Between(b.x, b.y, this.hero.x, this.hero.y) < 30 + b.r) {
-          this.hurtHero(b.dmg, b.x - b.vx * 0.1, b.y - b.vy * 0.1, false, 'bolt');
+          const hit = this.hurtHero(b.dmg, b.x - b.vx * 0.1, b.y - b.vy * 0.1, false, b.fx ? `${b.fx}_bolt` : 'bolt');
+          if (hit && b.fx === 'ice') this.chillHero();
           dead = true;
         }
       }
       if (dead) {
-        this.spark(b.x, b.y - 70, b.owner === 'hero' ? C.cyan : C.red, 0.5);
+        this.spark(b.x, b.y - 70, b.owner === 'hero' || b.fx === 'ice' ? C.cyan : b.fx === 'acid' ? C.green : C.red, 0.5);
         b.img.destroy();
       } else keep.push(b);
     }
     this.bolts = keep;
   }
 
-  private addHazard(o: { kind: Hazard['kind']; x: number; y: number; r: number; t: number; ang?: number; spread?: number; w?: number; hurts?: boolean }): void {
+  private addHazard(o: { kind: Hazard['kind']; x: number; y: number; r: number; t: number; ang?: number; spread?: number; w?: number; hurts?: boolean; fx?: Hazard['fx'] }): void {
     const g = this.add.graphics().setDepth(-500);
-    this.hazards.push({ kind: o.kind, x: o.x, y: o.y, r: o.r, ang: o.ang ?? 0, spread: o.spread ?? 0, w: o.w ?? 0, t: o.t, total: o.t, g, hurts: o.hurts ?? true });
+    this.hazards.push({ kind: o.kind, x: o.x, y: o.y, r: o.r, ang: o.ang ?? 0, spread: o.spread ?? 0, w: o.w ?? 0, t: o.t, total: o.t, g, hurts: o.hurts ?? true, fx: o.fx });
   }
 
   private inHazard(hz: Hazard, x: number, y: number, pad = 0): boolean {
@@ -1622,16 +2106,20 @@ export class BattleScene extends Phaser.Scene {
       }
       if (hz.t <= 0) {
         if (hz.hurts) {
-          if (this.inHazard(hz, this.hero.x, this.hero.y)) this.hurtHero(1, hz.x, hz.y, true, hz.kind);
+          const fxCol = hz.fx === 'ice' ? C.cyan : hz.fx === 'acid' ? C.green : C.hazard;
+          if (this.inHazard(hz, this.hero.x, this.hero.y)) {
+            const hit = this.hurtHero(1, hz.x, hz.y, true, hz.fx ? `${hz.fx}_${hz.kind}` : hz.kind);
+            if (hit && hz.fx === 'ice') this.chillHero();
+          }
           if (hz.kind === 'ring') {
-            this.shockRing(hz.x, hz.y, hz.r, C.hazard);
-            this.burst(hz.x, hz.y, 6, C.hazard);
+            this.shockRing(hz.x, hz.y, hz.r, fxCol);
+            this.burst(hz.x, hz.y, 6, fxCol);
           } else {
             const sl = this.add
               .image(hz.x + Math.cos(hz.ang) * hz.r * 0.5, hz.y - 60 + Math.sin(hz.ang) * hz.r * 0.4, 'slash')
               .setRotation(hz.ang + Math.PI / 4)
               .setScale(2)
-              .setTint(hex(C.red))
+              .setTint(hex(hz.fx === 'ice' ? C.cyan : hz.fx === 'acid' ? C.green : C.red))
               .setDepth(DEPTH_FX - 1);
             this.tweens.add({ targets: sl, alpha: 0, duration: 250, onComplete: () => sl.destroy() });
           }
@@ -1660,6 +2148,7 @@ export class BattleScene extends Phaser.Scene {
     if (Math.random() < 0.4) this.dropPickup('part', c.x, c.y, 1, PART_IDS[Phaser.Math.Between(0, PART_IDS.length - 1)]);
     if (this.hero.hp < this.hero.maxHp && Math.random() < 0.6) this.dropPickup('heart', c.x, c.y);
     if (Math.random() < 0.15) this.dropPickup('crystal', c.x, c.y);
+    if (this.ranged && Math.random() < 0.35) this.dropPickup('ammo', c.x, c.y, 5);
   }
 
   private vacuum(): void {
@@ -1733,6 +2222,12 @@ export class BattleScene extends Phaser.Scene {
         hr.hp = Math.min(hr.maxHp, hr.hp + 1);
         sfx.pickup();
         this.worldText(hr.x, hr.y - 170, '+1 ♥', C.red, 32);
+        break;
+      case 'ammo':
+        this.ammo += p.value;
+        this.refreshAmmo();
+        sfx.pickup();
+        this.worldText(hr.x, hr.y - 170, `+${p.value} ammo`, C.hazard, 28);
         break;
       case 'crystal':
         this.loot.crystals += 1;
@@ -1854,6 +2349,7 @@ export class BattleScene extends Phaser.Scene {
     );
     p.add(
       button(this, pw / 2, 336, 360, 70, 'QUIT TO MAP', 'red', () => {
+        this.settleAmmoOnce(false);
         this.tweens.resumeAll();
         this.scene.start('map');
       }),
@@ -1870,6 +2366,7 @@ export class BattleScene extends Phaser.Scene {
     this.banner(this.stage.type === 'final_boss' ? 'VICTORY!' : 'STAGE CLEAR!', '', C.gold);
     this.time.delayedCall(1700, () => {
       const firstFinal = this.stage.type === 'final_boss' && !game.state.completedStages.includes(this.stage.id);
+      this.settleAmmoOnce(true);
       const sum = completeStage(game.state, this.stage.id, this.loot);
       game.save();
       this.showSummary(sum, firstFinal);
@@ -1894,7 +2391,7 @@ export class BattleScene extends Phaser.Scene {
     }
     let y = 300;
     if (firstFinal) {
-      p.add(this.add.text(pw / 2, y, 'Overlord Malakor is defeated!\nThe sector is safe. You are a hero!', textStyle(24, C.gold, { align: 'center' })).setOrigin(0.5, 0));
+      p.add(this.add.text(pw / 2, y, sectorDef(this.stage.sector).outro, textStyle(24, C.gold, { align: 'center' })).setOrigin(0.5, 0));
       y += 84;
     } else if (!sum.firstClear) {
       p.add(this.add.text(pw / 2, y, 'Replay reward (half)', textStyle(20, C.steel200)).setOrigin(0.5, 0));
@@ -1935,6 +2432,7 @@ export class BattleScene extends Phaser.Scene {
 
   private defeat(): void {
     this.phase = 'lost';
+    this.settleAmmoOnce(false);
     this.controls.enabled = false;
     this.controls.releaseAll();
     const hr = this.hero;
@@ -2033,7 +2531,7 @@ export class BattleScene extends Phaser.Scene {
       if (bd > reach * 0.8) go(target.x, target.y);
       if (bd < reach + 10) {
         inp.attack = true;
-      } else if (this.ranged && bd < this.ranged.range) inp.shoot = true;
+      } else if (this.ranged && this.ammo > 0 && bd < this.ranged.range) inp.shoot = true;
       return inp;
     }
     const crate = this.crates[0];

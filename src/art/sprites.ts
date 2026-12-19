@@ -2,36 +2,11 @@
 // Placeholder-quality but in the target style: thick ink outlines, steel + rust, glowing energy.
 // Every sprite is a separate texture key, so any one can later be swapped for painted art.
 import { C } from './palette.ts';
+import { SPRITES_WORLDS } from './sprites-worlds.ts';
 
-export interface SpriteDef {
-  w: number;
-  h: number;
-  svg: string;
-}
+import { K, glow, lin, rad, rivet, sv, type SpriteDef } from './svg.ts';
 
-const K = C.ink;
-
-function sv(w: number, h: number, body: string, defs = ''): SpriteDef {
-  return {
-    w,
-    h,
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs>${defs}</defs>${body}</svg>`,
-  };
-}
-
-const glow = (id: string, color: string, std = 4) =>
-  `<filter id="${id}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${std}" result="b"/><feFlood flood-color="${color}"/><feComposite in2="b" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
-
-const lin = (id: string, stops: [number, string][], x2 = 0, y2 = 1) =>
-  `<linearGradient id="${id}" x1="0" y1="0" x2="${x2}" y2="${y2}">${stops
-    .map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`)
-    .join('')}</linearGradient>`;
-
-const rad = (id: string, stops: [number, string][]) =>
-  `<radialGradient id="${id}">${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</radialGradient>`;
-
-const rivet = (x: number, y: number, r = 3) =>
-  `<circle cx="${x}" cy="${y}" r="${r}" fill="${C.steel300}" stroke="${K}" stroke-width="1.5"/>`;
+export type { SpriteDef };
 
 // ---------------------------------------------------------------- hero
 
@@ -237,13 +212,19 @@ const mysteryCube = sv(
 
 // ---------------------------------------------------------------- enemies
 
-function pirate(kind: 'pirate' | 'gunner', frame: 0 | 1): SpriteDef {
-  const skin = kind === 'pirate' ? C.alienGreen : C.alienPurple;
-  const skinD = kind === 'pirate' ? C.alienGreenDark : C.alienPurpleDark;
+function pirate(kind: 'pirate' | 'gunner' | 'bomber', frame: 0 | 1): SpriteDef {
+  const skin = kind === 'pirate' ? C.alienGreen : kind === 'bomber' ? '#8fc6e8' : C.alienPurple;
+  const skinD = kind === 'pirate' ? C.alienGreenDark : kind === 'bomber' ? '#4f86ab' : C.alienPurpleDark;
+  const coat = kind === 'bomber' ? '#e9f1f7' : C.steel500;
+  const vest = kind === 'bomber' ? '#3f6f99' : C.alienTan;
   const legA = frame === 0 ? 'M46 116 L40 150 L54 152 L60 118 Z' : 'M50 116 L50 150 L64 150 L64 118 Z';
   const legB = frame === 0 ? 'M66 116 L76 148 L88 144 L78 114 Z' : 'M62 116 L64 150 L78 150 L76 116 Z';
   const weapon =
-    kind === 'pirate'
+    kind === 'bomber'
+      ? `<path d="M80 96 L98 70" stroke="${K}" stroke-width="13"/><path d="M80 96 L98 70" stroke="${coat}" stroke-width="7"/>
+         <circle cx="104" cy="60" r="15" fill="${C.steel700}"/><path d="M90 60 L118 60" stroke="${C.cyan}" stroke-width="5" filter="url(#g)"/>
+         <path d="M104 45 L110 34" stroke-width="3"/><circle cx="111" cy="31" r="5" fill="${C.gold}" filter="url(#g)"/>`
+      : kind === 'pirate'
       ? `<path d="M92 98 L108 34" stroke="${K}" stroke-width="14"/><path d="M92 98 L108 34" stroke="${C.steel400}" stroke-width="7"/>
          <path d="M104 50 L112 20" stroke="${C.cyan}" stroke-width="9" filter="url(#g)"/>
          <circle cx="92" cy="98" r="8" fill="${skin}"/>`
@@ -257,8 +238,9 @@ function pirate(kind: 'pirate' | 'gunner', frame: 0 | 1): SpriteDef {
     `<g stroke="${K}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round">
       <path d="${legA}" fill="${C.leatherDark}"/><path d="M36 148 L58 148 L58 160 L34 160 Z" fill="${C.leatherDark}"/>
       <path d="${legB}" fill="${C.leather}"/><path d="M72 144 L94 140 L96 154 L74 158 Z" fill="${C.leatherDark}"/>
-      <path d="M40 70 Q34 100 44 120 L82 120 Q90 100 84 70 Q62 60 40 70 Z" fill="${C.steel500}"/>
-      <path d="M46 76 L78 76 L76 108 L48 108 Z" fill="${C.alienTan}"/>
+      <path d="M40 70 Q34 100 44 120 L82 120 Q90 100 84 70 Q62 60 40 70 Z" fill="${coat}"/>
+      <path d="M46 76 L78 76 L76 108 L48 108 Z" fill="${vest}"/>
+      ${kind === 'bomber' ? `<path d="M34 72 Q62 56 90 72 L86 82 Q62 70 38 82 Z" fill="#ffffff"/>${[52, 64, 76].map((x) => `<circle cx="${x}" cy="98" r="5" fill="${C.steel700}" stroke-width="2.5"/>`).join('')}` : ''}
       <path d="M46 92 L78 92" stroke-width="3"/>
       <rect x="42" y="108" width="42" height="9" rx="2" fill="${C.leatherDark}"/>
       <ellipse cx="38" cy="78" rx="12" ry="10" fill="${C.steel400}"/>
@@ -276,7 +258,7 @@ function pirate(kind: 'pirate' | 'gunner', frame: 0 | 1): SpriteDef {
       <path d="M66 57 L68 62 M74 58 L75 63 M81 56 L82 61" stroke="#ffffff" stroke-width="2.5"/>
       <path d="M40 50 Q46 56 52 52" fill="none" stroke="${skinD}" stroke-width="3"/>
     </g>`,
-    glow('g', kind === 'pirate' ? C.cyan : C.red, 3),
+    glow('g', kind === 'gunner' ? C.red : C.cyan, 3),
   );
 }
 
@@ -299,7 +281,16 @@ const drone = sv(
   lin('d', [[0, C.steel200], [1, C.steel500]]) + glow('g', C.red, 4),
 );
 
-const brute = sv(
+interface BrutePal {
+  body: string;
+  bodyD: string;
+  eye: string;
+  blade: string;
+  extra?: string;
+}
+
+function bruteArt(p: BrutePal): SpriteDef {
+  return sv(
   240,
   250,
   `<g stroke="${K}" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
@@ -307,7 +298,7 @@ const brute = sv(
     <path d="M136 180 L150 236 L178 232 L162 178 Z" fill="${C.leather}"/>
     <path d="M58 230 L100 230 L100 248 L54 248 Z" fill="${C.leatherDark}"/>
     <path d="M146 228 L186 224 L188 244 L148 248 Z" fill="${C.leatherDark}"/>
-    <path d="M44 92 Q30 150 66 192 L170 192 Q206 150 192 92 Q120 60 44 92 Z" fill="${C.alienTan}"/>
+    <path d="M44 92 Q30 150 66 192 L170 192 Q206 150 192 92 Q120 60 44 92 Z" fill="${p.body}"/>
     <path d="M62 110 L174 110 L168 168 L70 168 Z" fill="${C.steel500}"/>
     <path d="M70 118 L104 118 L102 160 L72 160 Z M132 118 L166 118 L162 160 L134 160 Z" fill="${C.steel400}" stroke-width="4"/>
     ${rivet(78, 124)}${rivet(96, 124)}${rivet(140, 124)}${rivet(158, 124)}
@@ -316,15 +307,34 @@ const brute = sv(
     <path d="M28 76 L20 54 L42 70 M206 76 L218 54 L196 70" fill="${C.steel300}"/>
     <path d="M212 140 L232 40" stroke="${K}" stroke-width="22"/>
     <path d="M212 140 L232 40" stroke="${C.steel400}" stroke-width="13"/>
-    <path d="M214 76 L236 70 L240 96 L218 100 Z" fill="${C.rust}" stroke-width="4"/>
-    <path d="M86 54 Q84 18 120 16 Q156 18 154 54 Q160 86 120 92 Q80 88 86 54 Z" fill="${C.alienTan}"/>
+    <path d="M214 76 L236 70 L240 96 L218 100 Z" fill="${p.blade}" stroke-width="4"/>
+    <path d="M86 54 Q84 18 120 16 Q156 18 154 54 Q160 86 120 92 Q80 88 86 54 Z" fill="${p.body}"/>
     <path d="M90 66 Q120 104 150 66 L150 84 Q120 112 90 84 Z" fill="${C.steel300}"/>
     <path d="M98 78 L100 90 M110 82 L111 94 M122 83 L122 95 M134 82 L133 94 M144 78 L142 90" stroke-width="3"/>
     <path d="M96 44 L112 50 M128 50 L144 44" stroke-width="5"/>
-    <circle cx="108" cy="56" r="6" fill="${C.red}" stroke-width="3"/><circle cx="134" cy="56" r="6" fill="${C.red}" stroke-width="3"/>
-    <path d="M100 24 L92 6 L112 18 M140 18 L150 4 L148 26" fill="${C.alienTanDark}"/>
+    <circle cx="108" cy="56" r="6" fill="${p.eye}" stroke-width="3"/><circle cx="134" cy="56" r="6" fill="${p.eye}" stroke-width="3"/>
+    <path d="M100 24 L92 6 L112 18 M140 18 L150 4 L148 26" fill="${p.bodyD}"/>
+    ${p.extra ?? ''}
   </g>`,
-);
+  glow('g', p.eye, 4),
+  );
+}
+
+const brute = bruteArt({ body: C.alienTan, bodyD: C.alienTanDark, eye: C.red, blade: C.rust });
+const frostjaw = bruteArt({
+  body: '#a9d4ea',
+  bodyD: '#5d8fb0',
+  eye: C.cyan,
+  blade: '#d8f6ff',
+  extra: `<path d="M44 92 L52 70 L60 90 L70 66 L78 88" fill="#e8fbff" stroke-width="4"/><path d="M160 88 L168 64 L176 86 L186 66 L192 92" fill="#e8fbff" stroke-width="4"/><path d="M228 44 L236 20 L240 46 Z" fill="#e8fbff" stroke-width="3"/>`,
+});
+const toxijaw = bruteArt({
+  body: '#93c447',
+  bodyD: '#4e7a22',
+  eye: C.gold,
+  blade: '#b45cff',
+  extra: `<circle cx="84" cy="150" r="9" fill="#c6ff5a" filter="url(#g)" stroke-width="3"/><circle cx="150" cy="140" r="7" fill="#c6ff5a" filter="url(#g)" stroke-width="3"/><path d="M106 20 L112 2 L118 18 M124 18 L130 0 L134 20" fill="${C.purple}" stroke-width="4"/>`,
+});
 
 const malakor = sv(
   380,
@@ -557,21 +567,28 @@ const icSell = icon(
 
 // ---------------------------------------------------------------- map art
 
-const citadel = sv(
+function citadelArt(top: string, bottom: string, glowC: string, extra = ''): SpriteDef {
+  return sv(
   360,
   280,
   `<g stroke="${K}" stroke-width="5" stroke-linejoin="round">
     <path d="M20 270 L40 150 L80 150 L80 90 L120 90 L130 40 L150 90 L210 90 L230 40 L240 90 L280 90 L280 150 L320 150 L340 270 Z" fill="url(#ct)"/>
     <path d="M60 170 L60 250 M300 170 L300 250 M110 110 L110 250 M250 110 L250 250" stroke="${C.steel900}" stroke-width="6"/>
-    ${[70, 120, 240, 290].map((x) => `<rect x="${x - 8}" y="180" width="16" height="30" rx="3" fill="${C.red}" opacity=".85" stroke-width="3"/>`).join('')}
+    ${[70, 120, 240, 290].map((x) => `<rect x="${x - 8}" y="180" width="16" height="30" rx="3" fill="${glowC}" opacity=".85" stroke-width="3"/>`).join('')}
     <path d="M140 270 L140 190 Q180 150 220 190 L220 270 Z" fill="#2a1414"/>
     <path d="M150 270 L150 196 Q180 166 210 196 L210 270" fill="none" stroke="#ff6a3a" stroke-width="4" opacity=".9"/>
     <path d="M150 110 Q180 60 210 110 Q214 140 180 146 Q146 140 150 110 Z" fill="${C.steel500}"/>
     <path d="M156 92 Q130 78 128 52 Q146 64 160 80 M204 92 Q230 78 232 52 Q214 64 200 80" fill="#c9b27a"/>
-    <path d="M160 112 L174 116 L172 124 L160 122 Z M200 112 L186 116 L188 124 L200 122 Z" fill="${C.red}" stroke-width="3"/>
+    ${extra}
+    <path d="M160 112 L174 116 L172 124 L160 122 Z M200 112 L186 116 L188 124 L200 122 Z" fill="${glowC}" stroke-width="3"/>
   </g>`,
-  lin('ct', [[0, C.steel500], [1, C.steel800]]),
-);
+  lin('ct', [[0, top], [1, bottom]]),
+  );
+}
+
+const citadel = citadelArt(C.steel500, C.steel800, C.red);
+const fortress = citadelArt('#e8f6ff', '#5a86a8', C.cyan, `<path d="M40 150 L50 120 L60 150 M300 150 L310 116 L320 150 M80 90 L92 60 L104 90 M256 90 L268 56 L280 90" fill="#ffffff" stroke-width="4"/>`);
+
 
 const wreck = sv(
   220,
@@ -621,6 +638,10 @@ export const SPRITES: Record<string, SpriteDef> = {
   enemy_gunner_1: pirate('gunner', 1),
   enemy_drone: drone,
   enemy_brute: brute,
+  enemy_frostjaw: frostjaw,
+  enemy_toxijaw: toxijaw,
+  enemy_bomber_0: pirate('bomber', 0),
+  enemy_bomber_1: pirate('bomber', 1),
   enemy_malakor: malakor,
   crate,
   coin,
@@ -652,6 +673,8 @@ export const SPRITES: Record<string, SpriteDef> = {
   ic_star: icStar,
   ic_sell: icSell,
   map_citadel: citadel,
+  map_fortress: fortress,
   map_wreck: wreck,
   map_building: building,
+  ...SPRITES_WORLDS,
 };

@@ -1,6 +1,6 @@
 // Game state: the save file plus every action that changes it. Pure-ish (no Phaser),
 // so it can be unit-tested. Scenes call these and then re-render.
-import { GEAR_IDS, MYSTERY_PART, PART_IDS, WILDCARD_CRYSTAL_PRICE, itemDef, sellValue } from '../data/items.ts';
+import { AMMO_PER_PACK, GEAR_IDS, MYSTERY_PART, PART_IDS, WILDCARD_CRYSTAL_PRICE, itemDef, sellValue } from '../data/items.ts';
 import { RECIPES } from '../data/recipes.ts';
 import { STAGE_ORDER, stageDef } from '../data/stages.ts';
 import type { GridItemInstance, PlayerState } from '../data/types.ts';
@@ -17,7 +17,7 @@ import {
   type Cell,
 } from './grid.ts';
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 const SAVE_KEY = 'merge-fight-save';
 
 export type Rng = () => number;
@@ -30,8 +30,10 @@ export interface Result {
 const ok = (msg = ''): Result => ({ ok: true, msg });
 const fail = (msg: string): Result => ({ ok: false, msg });
 
-export const MAX_HEARTS = 8;
-export const MAX_STAT_LEVEL = 5;
+export const MAX_HEARTS = 10;
+export const MAX_STAT_LEVEL = 8;
+/** Ammo packs a new game starts with. */
+export const STARTING_AMMO_PACKS = 2;
 export type StatKey = 'meleeAtk' | 'shield' | 'speed';
 
 export function newGame(): PlayerState {
@@ -56,11 +58,14 @@ export function newGame(): PlayerState {
   place(s, 'laser_pistol', 1, 2, 2);
   place(s, 'alloy_plate', 1, 4, 0);
   place(s, 'alloy_plate', 1, 4, 1);
+  place(s, 'ammo_pack', 1, 1, 3);
+  place(s, 'ammo_pack', 1, 1, 4);
   return s;
 }
 
 function place(s: PlayerState, defId: string, level: number, x: number, y: number): GridItemInstance {
   const it: GridItemInstance = { instanceId: `i${s.nextInstanceId++}`, defId, level, gridX: x, gridY: y };
+  if (itemDef(defId).category === 'ammo') it.charges = AMMO_PER_PACK;
   s.inventory.push(it);
   return it;
 }
@@ -85,13 +90,34 @@ export function loadGame(): PlayerState {
   try {
     const raw = storage()?.getItem(SAVE_KEY);
     if (raw) {
-      const s = JSON.parse(raw) as PlayerState;
-      if (s.version === SAVE_VERSION && Array.isArray(s.inventory)) return s;
+      const s = migrate(JSON.parse(raw) as PlayerState);
+      if (s && s.version === SAVE_VERSION && Array.isArray(s.inventory)) return s;
     }
   } catch {
     // corrupted save: start fresh
   }
   return newGame();
+}
+
+/** Bring an older save up to date. Returns null if it can't be read. */
+export function migrate(s: PlayerState): PlayerState | null {
+  if (!s || typeof s !== 'object' || !Array.isArray(s.inventory)) return null;
+  if (s.version === 1) {
+    // v2 added ammo packs (blaster shots are now limited) and more worlds.
+    s.inventory = s.inventory.filter((it) => {
+      try {
+        itemDef(it.defId);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    for (let i = 0; i < STARTING_AMMO_PACKS; i++) {
+      if (!addItem(s, 'ammo_pack')) s.credits += 60;
+    }
+    s.version = 2;
+  }
+  return s.version === SAVE_VERSION ? s : null;
 }
 
 export function saveGame(s: PlayerState): void {
@@ -133,6 +159,15 @@ export function dropItem(s: PlayerState, id: string, pointer: Cell, topLeft: Cel
       const t = s.inventory.find((it) => it.instanceId === r.targetId);
       return { ...ok(`Merged! ${itemDef(moving.defId).name} Lv.${t?.level}`), kind: 'merge' };
     }
+    case 'refill': {
+      const target = s.inventory.find((it) => it.instanceId === r.targetId);
+      if (!target) return { ...fail('Item missing'), kind: 'invalid' };
+      const move = Math.min(AMMO_PER_PACK - (target.charges ?? 0), moving.charges ?? 0);
+      target.charges = (target.charges ?? 0) + move;
+      moving.charges = (moving.charges ?? 0) - move;
+      if ((moving.charges ?? 0) <= 0) s.inventory = s.inventory.filter((it) => it.instanceId !== id);
+      return { ...ok(`Ammo combined: ${target.charges} shots`), kind: 'refill' };
+    }
     case 'wildcard': {
       s.inventory = s.inventory
         .filter((it) => it.instanceId !== id)
@@ -150,12 +185,13 @@ export function autoArrange(s: PlayerState): Result {
   const order = [...s.inventory].sort((a, b) => {
     const da = itemDef(a.defId);
     const db = itemDef(b.defId);
-    const catOrder = ['melee', 'shield', 'ranged', 'wildcard', 'part'];
+    const catOrder = ['melee', 'shield', 'ranged', 'wildcard', 'ammo', 'part'];
     return (
       db.width * db.height - da.width * da.height ||
       catOrder.indexOf(da.category) - catOrder.indexOf(db.category) ||
       b.level - a.level ||
-      a.defId.localeCompare(b.defId)
+      a.defId.localeCompare(b.defId) ||
+      (b.charges ?? 0) - (a.charges ?? 0)
     );
   });
   const placed: GridItemInstance[] = [];
@@ -171,7 +207,7 @@ export function autoArrange(s: PlayerState): Result {
 export function sellItem(s: PlayerState, id: string): Result {
   const it = s.inventory.find((i) => i.instanceId === id);
   if (!it) return fail('Item missing');
-  const value = sellValue(it.defId, it.level);
+  const value = sellValue(it.defId, it.level, it.charges);
   s.inventory = s.inventory.filter((i) => i.instanceId !== id);
   s.credits += value;
   return ok(`Sold for ${value}`);
@@ -228,6 +264,17 @@ export function buyShopItem(s: PlayerState, slot: number, rng: Rng = Math.random
   return ok(`Bought ${itemDef(defId).name}`);
 }
 
+/** The shop always sells ammo packs. */
+export const AMMO_PRICE = 60;
+
+export function buyAmmo(s: PlayerState): Result {
+  if (s.credits < AMMO_PRICE) return fail(`Need ${AMMO_PRICE} credits`);
+  const it = addItem(s, 'ammo_pack');
+  if (!it) return fail('Backpack full!');
+  s.credits -= AMMO_PRICE;
+  return ok(`Bought Ammo Pack (+${AMMO_PER_PACK} shots)`);
+}
+
 export function buyWildcardWithCrystals(s: PlayerState): Result {
   if (s.crystals < WILDCARD_CRYSTAL_PRICE) return fail(`Need ${WILDCARD_CRYSTAL_PRICE} crystals`);
   const it = addItem(s, 'mystery_wildcard');
@@ -245,6 +292,51 @@ export function refreshShop(s: PlayerState, rng: Rng = Math.random): void {
     return PART_IDS[Math.floor(rng() * PART_IDS.length)] ?? 'alloy_plate';
   };
   s.shopStock = [pick(), pick(), MYSTERY_PART.id];
+}
+
+// ---------- ammo ----------
+
+function ammoPacks(s: PlayerState): GridItemInstance[] {
+  return s.inventory
+    .filter((it) => itemDef(it.defId).category === 'ammo')
+    .sort((a, b) => a.gridY - b.gridY || a.gridX - b.gridX);
+}
+
+/** Blaster shots carried into a fight: every ammo pack's charges added up. */
+export function totalAmmo(s: PlayerState): number {
+  return ammoPacks(s).reduce((n, it) => n + (it.charges ?? 0), 0);
+}
+
+/**
+ * After a fight, put the shots left back into packs: fill packs in backpack order,
+ * throw away empty ones, and make new packs for extra ammo found (if there's room).
+ * Returns how many shots didn't fit.
+ */
+export function settleAmmo(s: PlayerState, shots: number): number {
+  let left = Math.max(0, Math.floor(shots));
+  const empty: string[] = [];
+  for (const p of ammoPacks(s)) {
+    const n = Math.min(AMMO_PER_PACK, left);
+    p.charges = n;
+    left -= n;
+    if (n === 0) empty.push(p.instanceId);
+  }
+  s.inventory = s.inventory.filter((it) => !empty.includes(it.instanceId));
+  while (left > 0) {
+    const it = addItem(s, 'ammo_pack');
+    if (!it) break;
+    it.charges = Math.min(AMMO_PER_PACK, left);
+    left -= it.charges;
+  }
+  return left;
+}
+
+// ---------- levels ----------
+
+/** Start the levels again from 1-1, keeping gear, credits and upgrades. */
+export function resetLevels(s: PlayerState): void {
+  s.completedStages = [];
+  s.currentStageId = STAGE_ORDER[0] ?? '1-1';
 }
 
 // ---------- crafting ----------

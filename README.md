@@ -7,22 +7,24 @@ A mobile game for Android, designed as a family project and built with
 The game is written in **TypeScript** (compiled to JavaScript by Vite). The **same code** runs in a phone's browser
 during development and inside the installed Android app.
 
-> Status: **first playable prototype** (v0.1.0). One sector, five stages, all
-> menus, local save. Art is drawn in code (SVG) as a stand-in.
+> Status: **playable prototype** (v0.2.0). Three sectors (15 stages, 3 mini-bosses,
+> 3 sector bosses), all menus, local save. Art is drawn in code (SVG) as a stand-in.
 
 ## The game
 
 A sci-fi rogue brawler. Fight through space-pirate corridors, bring the loot
-home, merge it into better gear and take on Overlord Malakor.
+home, merge it into better gear and take on Overlord Malakor, then the Frost
+Warden on the Frost Moon and the Hive Queen in the Xeno Hive.
 
 **The loop:** Sector map → pick a stage → fight → collect credits and parts →
 back in the backpack: merge, buy, craft and upgrade → next stage.
 
 | Screen | What you do |
 |---|---|
-| **Sector map** | Stages 1-1, 1-2, 1-3, mini-boss 1-4 (Scrapjaw), then FINAL (Malakor's Citadel). Finished stages can be replayed for half the reward. |
+| **Sector map** | Three sectors, switched with the arrows at the top. Each has three stages, a mini-boss and a sector boss; beating a boss opens the next sector. Finished stages can be replayed for half the reward. The **MENU** button (bottom left) has sound on/off, **Restart levels** (back to 1-1, keep your gear) and **New game** (wipe everything). |
 | **Battle** | Top-down corridor brawler. Clear each room's wave to open the gate to the next. |
-| **Inventory** | 6×6 backpack (20 cells open at the start; buy the locked border cells with credits). Drag two identical items together to merge (Lv1 + Lv1 → Lv2). Drop a Mystery Wildcard on Lv1–2 gear for +1 level, or tap it to open. Shop with 3 slots (restocks after every fight) plus wildcards for crystals. Drag an item onto the shop to sell it. |
+| **Sectors** | **1 Scrap Belt**: space pirates, gunners, drones; Scrapjaw; Overlord Malakor. **2 Frost Moon**: snow bombers (grenades), ice bots (ice shards that slow you); Frostjaw (ice spikes); Frost Warden (ice breath, spike lines, shard volleys). **3 Xeno Hive**: swarmers (fast bugs), acid spitters; Toxijaw (acid trail); Hive Queen (acid rain, tail sweep, charge, calls swarms). |
+| **Inventory** | 6×6 backpack (20 cells open at the start; buy the locked border cells with credits). Drag two identical items together to merge (Lv1 + Lv1 → Lv2, up to Lv4). Drop a Mystery Wildcard on Lv1–2 gear for +1 level, or tap it to open. Shop: ammo packs (always), 3 slots that restock after every fight, and wildcards for crystals. Drag an item onto the shop to sell it. |
 | **Craft & upgrade** | 3×3 shaped recipes (see RECIPES), e.g. Plasma Axe = 3 alloy plates on top, a laser coil in the middle, energy cores in the bottom corners. Spend credits on +1 heart, Melee ATK, Shield and Speed. |
 
 **Battle controls**
@@ -33,12 +35,13 @@ back in the backpack: merge, buy, craft and upgrade → next stage.
 | ATTACK (hold) | J / Space | 3-hit melee combo, auto-aims at the nearest enemy |
 | BLOCK (hold) | K | Energy shield, blocks everything until the shield meter runs out |
 | DASH | L / Shift | Quick dodge, invulnerable while dashing |
-| BLAST (hold) | I / E | Ranged laser shots |
+| BLAST (hold) | I / E | Ranged laser shots (uses ammo, the number on the button) |
 | II | Esc / P | Pause |
 
 - Your **best** melee weapon, gun and shield in the backpack are equipped automatically (marked **E**).
 - Gold (+1) and cyan (+5) **energy cells** appear for a few seconds. Fill the 10-segment SUPER meter and your next attack is a spin blast.
-- Hit **crates** for coins, parts, hearts and crystals.
+- **Ammo:** blaster shots come from **Ammo Packs** in the backpack (15 shots each; a new game starts with 2). Shots used are gone; ammo found in a fight (crates, sometimes gunners) is only kept if you win. Buy more packs in the shop. Drop a pack onto a part-used one to combine them.
+- Hit **crates** for coins, parts, hearts, crystals and ammo.
 - Enemies flash a yellow **!** before they attack; bosses paint **red zones** on the floor before they hit. Block or get out of the way.
 - Losing a fight only loses that fight's loot. Clearing a room gives back a heart.
 
@@ -162,7 +165,7 @@ index.html               page that hosts the game canvas
 src/main.ts              Phaser game config (720 wide portrait, scaled to fit)
 src/data/                game content: items, recipes, stages/enemies, types
 src/state/               game rules with no Phaser code (grid, crafting, save) – unit tested
-src/art/                 sprites as SVG strings (sprites.ts) + colour palette
+src/art/                 sprites as SVG strings (sprites.ts, sprites-worlds.ts for sectors 2-3) + palette
 src/ui/                  shared UI pieces (buttons, panels, header, dialogs)
 src/scenes/              one file per screen: Boot, Title, Map, Inventory, Craft, Battle
 src/scenes/battle/       touch + keyboard controls for the battle
@@ -196,8 +199,9 @@ scripts/                 helper scripts (Android SDK setup, preview inlining, ar
 
 - Game coordinates are 720 wide; the height follows the phone's shape (16:9 up to
   21:9) so tall phones get more play area instead of black bars.
-- Progress is saved in the browser's local storage (`merge-fight-save`). The
-  title screen has a "New game" option to start over.
+- Progress is saved in the browser's local storage (`merge-fight-save`, save
+  version 2; version-1 saves are upgraded on load and get two ammo packs). The
+  MENU button on the title and map screens can restart the levels or wipe the save.
 - The app is locked to portrait in `android/app/src/main/AndroidManifest.xml`.
 - The in-game version label comes from `package.json` `version` plus the CI
   build number. Bump `version` in `package.json` for milestones.

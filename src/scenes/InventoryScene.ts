@@ -1,10 +1,10 @@
 import Phaser from 'phaser';
 import { C, hex } from '../art/palette.ts';
-import { MYSTERY_PART, WILDCARD_CRYSTAL_PRICE, itemDef, itemStats, sellValue } from '../data/items.ts';
+import { AMMO_PER_PACK, MYSTERY_PART, WILDCARD_CRYSTAL_PRICE, itemDef, itemStats, sellValue } from '../data/items.ts';
 import type { GridItemInstance } from '../data/types.ts';
 import { GRID_SIZE, canMerge, canPlace, canWildcard, computeLoadout, isUnlocked, itemAt, unlockCost, unlockedCount, usedCells } from '../state/grid.ts';
 import { game } from '../state/session.ts';
-import { autoArrange, buyShopItem, buyWildcardWithCrystals, dropItem, openWildcard, sellItem, shopPrice, unlockCell } from '../state/store.ts';
+import { AMMO_PRICE, autoArrange, buyAmmo, buyShopItem, buyWildcardWithCrystals, dropItem, openWildcard, sellItem, shopPrice, unlockCell } from '../state/store.ts';
 import { sfx } from '../sound.ts';
 import { H, W, textStyle } from '../ui/theme.ts';
 import { Header, button, dialog, drawRivet, floatText, panel, toast } from '../ui/widgets.ts';
@@ -14,6 +14,9 @@ const GAP = 6;
 const PITCH = CELL + GAP;
 const GRID_PX = GRID_SIZE * PITCH - GAP;
 
+/** Level 4 gear colour (orange-red). */
+const LV4 = '#ff7a3d';
+
 export function itemTexture(defId: string): string {
   return `item_${defId}`;
 }
@@ -21,7 +24,7 @@ export function itemTexture(defId: string): string {
 /** Draws an item into a footprint-sized container (used by inventory and crafting). */
 export function drawItemTile(
   scene: Phaser.Scene,
-  it: { defId: string; level: number },
+  it: { defId: string; level: number; charges?: number },
   pxW: number,
   pxH: number,
   opts: { equipped?: boolean; highlight?: number } = {},
@@ -30,7 +33,7 @@ export function drawItemTile(
   const d = itemDef(it.defId);
   const g = scene.add.graphics();
   const rare = d.category === 'wildcard';
-  const lvColor = rare ? hex(C.purple) : it.level >= 3 ? hex(C.gold) : it.level === 2 ? hex(C.green) : hex(C.steel400);
+  const lvColor = rare ? hex(C.purple) : it.level >= 4 ? hex(LV4) : it.level === 3 ? hex(C.gold) : it.level === 2 ? hex(C.green) : hex(C.steel400);
   g.fillStyle(rare ? 0x3a1a5c : hex(C.steel700), 1).fillRoundedRect(0, 0, pxW, pxH, 10);
   g.lineStyle(it.level > 1 || rare ? 4 : 3, opts.highlight ?? lvColor, 1).strokeRoundedRect(2, 2, pxW - 4, pxH - 4, 9);
   c.add(g);
@@ -43,7 +46,15 @@ export function drawItemTile(
   img.setScale(s);
   c.add(img);
   if (d.maxLevel > 1) {
-    c.add(scene.add.text(8, 4, `LV.${it.level}`, textStyle(18, it.level >= 3 ? C.gold : it.level === 2 ? C.green : '#ffffff')).setOrigin(0, 0));
+    c.add(scene.add.text(8, 4, `LV.${it.level}`, textStyle(18, it.level >= 4 ? LV4 : it.level === 3 ? C.gold : it.level === 2 ? C.green : '#ffffff')).setOrigin(0, 0));
+  }
+  if (d.category === 'ammo') {
+    const n = it.charges ?? AMMO_PER_PACK;
+    const bg = scene.add.graphics();
+    bg.fillStyle(hex(C.ink), 1).fillRoundedRect(pxW - 46, pxH - 30, 42, 26, 10);
+    bg.fillStyle(n > 0 ? hex(C.hazard) : hex(C.red), 1).fillRoundedRect(pxW - 44, pxH - 28, 38, 22, 9);
+    c.add(bg);
+    c.add(scene.add.text(pxW - 25, pxH - 17, `${n}`, textStyle(17, C.ink, { strokeThickness: 0 })).setOrigin(0.5));
   }
   if (opts.equipped) {
     const eb = scene.add.graphics();
@@ -263,7 +274,7 @@ export class InventoryScene extends Phaser.Scene {
     this.showSellZone(false);
     const overSell = p.y > this.shopY - 10 && p.y < this.shopY + 260;
     if (overSell) {
-      const v = sellValue(it.defId, it.level);
+      const v = sellValue(it.defId, it.level, it.charges);
       this.dragging = null;
       dialog(this, `Sell ${itemDef(it.defId).name}${it.level > 1 ? ` Lv.${it.level}` : ''} for ${v} credits?`, [
         { label: 'KEEP', color: 'grey', onClick: () => this.renderItems() },
@@ -284,7 +295,7 @@ export class InventoryScene extends Phaser.Scene {
     this.dragging = null;
     if (!t) return this.renderItems();
     const r = dropItem(game.state, it.instanceId, t.pc, t.tl);
-    if (r.kind === 'merge' || r.kind === 'wildcard') {
+    if (r.kind === 'merge' || r.kind === 'wildcard' || r.kind === 'refill') {
       sfx.merge();
       game.save();
       this.renderItems();
@@ -320,11 +331,15 @@ export class InventoryScene extends Phaser.Scene {
     const lines = [d.blurb];
     if (st.damage) lines.push(`Damage ${st.damage}   Speed ${st.attackSpeed}/s`);
     if (st.defense) lines.push(`Blocks ${st.defense} hits before recharging`);
+    if (d.category === 'ammo') {
+      lines.push(`${it.charges ?? AMMO_PER_PACK} / ${AMMO_PER_PACK} shots left`);
+      lines.push('Your blaster uses ammo from every pack. Drop a pack on a part-used one to combine them.');
+    }
     if (d.maxLevel > 1 && it.level < d.maxLevel) lines.push(`Merge with another Lv.${it.level} to level up!`);
     const lo = computeLoadout(game.state.inventory);
     if ([lo.melee, lo.ranged, lo.shield].some((e) => e?.instanceId === it.instanceId)) lines.push('★ Equipped (your best of this type)');
     const title = `${d.name.toUpperCase()}${d.maxLevel > 1 ? ` LV.${it.level}` : ''}`;
-    const sell = { label: `SELL ${sellValue(it.defId, it.level)}`, color: 'gold' as const, onClick: () => {
+    const sell = { label: `SELL ${sellValue(it.defId, it.level, it.charges)}`, color: 'gold' as const, onClick: () => {
       sellItem(game.state, it.instanceId);
       sfx.coin();
       game.save();
@@ -362,20 +377,21 @@ export class InventoryScene extends Phaser.Scene {
   private drawShop(): void {
     this.shopLayer.removeAll(true);
     const y0 = this.shopY;
-    const p = panel(this, 20, y0, W - 40, 250, { title: 'SHOP: BUY PARTS' });
+    const p = panel(this, 20, y0, W - 40, 250, { title: 'SHOP' });
     this.shopLayer.add(p);
     const s = game.state;
-    const cardW = 150;
-    const slots = [...s.shopStock.map((id, i) => ({ id, i })), { id: 'crystal_wildcard', i: 3 }];
+    const cardW = 124;
+    const slots = [{ id: 'ammo_refill', i: -1 }, ...s.shopStock.map((id, i) => ({ id, i })), { id: 'crystal_wildcard', i: 3 }];
     slots.forEach(({ id, i }, k) => {
-      const cx = 40 + 12 + k * (cardW + 10);
+      const cx = 34 + k * (cardW + 8);
       const cy = y0 + 34;
       const c = this.add.container(cx, cy);
       this.shopLayer.add(c);
       const g = this.add.graphics();
       const purple = id === MYSTERY_PART.id || id === 'crystal_wildcard';
+      const isAmmo = id === 'ammo_refill';
       g.fillStyle(hex(C.ink), 1).fillRoundedRect(-3, -3, cardW + 6, 202, 12);
-      g.fillStyle(purple ? 0x3a1a5c : hex(C.steel600), 1).fillRoundedRect(0, 0, cardW, 196, 10);
+      g.fillStyle(purple ? 0x3a1a5c : isAmmo ? 0x3b4a30 : hex(C.steel600), 1).fillRoundedRect(0, 0, cardW, 196, 10);
       g.fillStyle(0x000000, 0.25).fillRect(0, 0, cardW, 34);
       c.add(g);
       if (!id) {
@@ -383,18 +399,18 @@ export class InventoryScene extends Phaser.Scene {
         return;
       }
       const isCrystal = id === 'crystal_wildcard';
-      const tex = isCrystal ? 'item_mystery_wildcard' : id === MYSTERY_PART.id ? 'item_mystery_part' : itemTexture(id);
-      const name = isCrystal ? 'WILDCARD' : id === MYSTERY_PART.id ? 'MYSTERY' : itemDef(id).name.toUpperCase();
-      c.add(this.add.text(cardW / 2, 17, name, textStyle(name.length > 11 ? 14 : 17)).setOrigin(0.5));
+      const tex = isAmmo ? 'item_ammo_pack' : isCrystal ? 'item_mystery_wildcard' : id === MYSTERY_PART.id ? 'item_mystery_part' : itemTexture(id);
+      const name = isAmmo ? `AMMO x${AMMO_PER_PACK}` : isCrystal ? 'WILDCARD' : id === MYSTERY_PART.id ? 'MYSTERY' : itemDef(id).name.toUpperCase();
+      c.add(this.add.text(cardW / 2, 17, name, textStyle(name.length > 11 ? 13 : name.length > 9 ? 15 : 17)).setOrigin(0.5));
       const img = this.add.image(cardW / 2, 82, tex);
-      img.setScale(Math.min(96 / img.width, 80 / img.height));
+      img.setScale(Math.min(90 / img.width, 80 / img.height));
       c.add(img);
-      const price = isCrystal ? WILDCARD_CRYSTAL_PRICE : shopPrice(id);
+      const price = isAmmo ? AMMO_PRICE : isCrystal ? WILDCARD_CRYSTAL_PRICE : shopPrice(id);
       c.add(this.add.image(cardW / 2 - 34, 136, isCrystal ? 'crystal' : 'coin').setDisplaySize(26, isCrystal ? 28 : 26));
       c.add(this.add.text(cardW / 2 - 16, 136, `${price}`, textStyle(22, isCrystal ? '#e2b8ff' : C.gold)).setOrigin(0, 0.5));
       const can = isCrystal ? s.crystals >= price : s.credits >= price;
-      const b = button(this, cardW / 2, 172, cardW - 24, 40, 'BUY', 'green', () => {
-        const r = isCrystal ? buyWildcardWithCrystals(s) : buyShopItem(s, i);
+      const b = button(this, cardW / 2, 172, cardW - 16, 40, 'BUY', 'green', () => {
+        const r = isAmmo ? buyAmmo(s) : isCrystal ? buyWildcardWithCrystals(s) : buyShopItem(s, i);
         if (r.ok) {
           sfx.buy();
           game.save();
@@ -425,6 +441,6 @@ export class InventoryScene extends Phaser.Scene {
 
   private showSellZone(on: boolean, it?: GridItemInstance): void {
     this.sellZone.setVisible(on);
-    if (on && it) this.sellText.setText(`DROP HERE\nTO SELL +${sellValue(it.defId, it.level)}`);
+    if (on && it) this.sellText.setText(`DROP HERE\nTO SELL +${sellValue(it.defId, it.level, it.charges)}`);
   }
 }

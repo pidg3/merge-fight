@@ -1,6 +1,6 @@
 // Core data models (from the design spec, section 4), plus a few prototype extras.
 
-export type ItemCategory = 'melee' | 'ranged' | 'shield' | 'part' | 'wildcard';
+export type ItemCategory = 'melee' | 'ranged' | 'shield' | 'part' | 'wildcard' | 'ammo';
 
 export interface ItemDefinition {
   id: string; // e.g. "energy_shield", "plasma_sword", "alloy_plate"
@@ -26,6 +26,8 @@ export interface GridItemInstance {
   level: number; // 1, 2, 3...
   gridX: number;
   gridY: number;
+  /** Ammo packs only: shots left in this pack. */
+  charges?: number;
 }
 
 export interface CraftingRecipe {
@@ -57,12 +59,29 @@ export interface PlayerState {
   discoveredRecipes: string[];
 }
 
-export type EnemyKind = 'pirate' | 'gunner' | 'drone' | 'brute' | 'malakor';
+export type EnemyKind =
+  | 'pirate'
+  | 'gunner'
+  | 'drone'
+  | 'brute'
+  | 'malakor'
+  // Sector 2: Frost Moon
+  | 'bomber'
+  | 'ice_bot'
+  | 'frostjaw'
+  | 'warden'
+  // Sector 3: Xeno Hive
+  | 'swarmer'
+  | 'spitter'
+  | 'toxijaw'
+  | 'queen';
 
 export interface StageDefinition {
   id: string; // e.g. "1-1", "1-4", "FINAL"
   name: string;
   type: 'normal' | 'mini_boss' | 'final_boss';
+  /** Which world this stage is in (1 = Scrap Belt, 2 = Frost Moon, 3 = Xeno Hive). */
+  sector: number;
   waves: {
     enemies: { enemyId: EnemyKind; count: number }[];
     pickups: { type: 'buff_1' | 'buff_5' | 'crate'; count: number }[];

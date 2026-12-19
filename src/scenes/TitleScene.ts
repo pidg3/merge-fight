@@ -3,7 +3,8 @@ import { C, hex } from '../art/palette.ts';
 import { game } from '../state/session.ts';
 import { sfx, unlockAudio } from '../sound.ts';
 import { H, W, textStyle, titleStyle } from '../ui/theme.ts';
-import { button, dialog } from '../ui/widgets.ts';
+import { openGameMenu } from '../ui/menu.ts';
+import { button } from '../ui/widgets.ts';
 
 export class TitleScene extends Phaser.Scene {
   constructor() {
@@ -54,25 +55,10 @@ export class TitleScene extends Phaser.Scene {
       this.scene.start('map');
     }, { fontSize: 50 });
 
-    if (started) {
-      this.add
-        .text(W / 2, h * 0.88, 'New game', textStyle(24, C.steel300))
-        .setOrigin(0.5)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerup', () =>
-          dialog(this, 'Start over? All progress and items will be lost.', [
-            { label: 'CANCEL', color: 'grey' },
-            {
-              label: 'RESET',
-              color: 'red',
-              onClick: () => {
-                game.reset();
-                this.scene.restart();
-              },
-            },
-          ]),
-        );
-    }
+    button(this, W / 2, h * 0.78 + 110, 260, 70, 'MENU', 'grey', () => {
+      unlockAudio();
+      openGameMenu(this, () => this.scene.restart());
+    }, { fontSize: 30 });
     this.add.text(W - 16, h - 16, __APP_VERSION__, textStyle(18, '#ffffff')).setOrigin(1, 1).setAlpha(0.5);
     this.input.once('pointerdown', () => unlockAudio());
   }
