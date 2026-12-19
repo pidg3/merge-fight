@@ -1,14 +1,15 @@
 // Game state: the save file plus every action that changes it. Pure-ish (no Phaser),
 // so it can be unit-tested. Scenes call these and then re-render.
-import { AMMO_PER_PACK, GEAR_IDS, MYSTERY_PART, PART_IDS, WILDCARD_CRYSTAL_PRICE, itemDef, sellValue } from '../data/items.ts';
+import { AMMO_PER_PACK, GEAR_IDS, MYSTERY_PART, PART_IDS, SHOP_GEAR_IDS, WILDCARD_CRYSTAL_PRICE, isGear, itemDef, sellValue } from '../data/items.ts';
 import { RECIPES } from '../data/recipes.ts';
-import { STAGE_ORDER, stageDef } from '../data/stages.ts';
+import { STAGE_ORDER, nextStageId, stageDef } from '../data/stages.ts';
 import type { GridItemInstance, PlayerState } from '../data/types.ts';
 import { matchRecipe, partsNeeded, type CraftGrid } from './crafting.ts';
 import {
   applyMerge,
   applyMove,
   canPlace,
+  computeLoadout,
   findFreeSpot,
   initialUnlocked,
   isUnlocked,
@@ -40,7 +41,7 @@ export function newGame(): PlayerState {
   const s: PlayerState = {
     version: SAVE_VERSION,
     level: 1,
-    credits: 250,
+    credits: 300,
     crystals: 0,
     maxHealth: 4,
     stats: { meleeAtk: 1, shield: 1, speed: 1 },
@@ -48,7 +49,8 @@ export function newGame(): PlayerState {
     inventory: [],
     completedStages: [],
     currentStageId: '1-1',
-    shopStock: ['laser_coil', 'alloy_plate', MYSTERY_PART.id],
+    // A spare sword in the very first shop, so merging is the first thing to learn.
+    shopStock: ['plasma_sword', 'alloy_plate', MYSTERY_PART.id],
     nextInstanceId: 1,
     discoveredRecipes: RECIPES.map((r) => r.id),
   };
@@ -243,25 +245,74 @@ export function openWildcard(s: PlayerState, id: string, rng: Rng = Math.random)
 
 // ---------- shop ----------
 
+export interface StockItem {
+  defId: string;
+  level: number;
+}
+
+/** Shop stock ids are an item id, optionally with a level: "plasma_sword" or "plasma_sword@2". */
+export function parseStock(stockId: string): StockItem {
+  const [defId = '', lv] = stockId.split('@');
+  return { defId, level: lv ? Number(lv) || 1 : 1 };
+}
+
+export function stockId(it: StockItem): string {
+  return it.level > 1 ? `${it.defId}@${it.level}` : it.defId;
+}
+
 export function shopPrice(stockId: string): number {
   if (stockId === MYSTERY_PART.id) return MYSTERY_PART.price;
-  return itemDef(stockId).shopPrice ?? 0;
+  const { defId, level } = parseStock(stockId);
+  const base = itemDef(defId).shopPrice ?? 0;
+  // A Lv2 item is two Lv1s merged, sold at a small discount.
+  return level > 1 ? Math.round((base * Math.pow(2, level - 1) * 0.9) / 10) * 10 : base;
+}
+
+/** True if the backpack has an item this one can merge with (same item, same level, not maxed). */
+export function hasMergePartner(s: PlayerState, defId: string, level: number): boolean {
+  const d = itemDef(defId);
+  return level < d.maxLevel && s.inventory.some((it) => it.defId === defId && it.level === level);
+}
+
+/** The furthest sector the player has reached (decides how good shop gear and drops are). */
+export function currentSector(s: PlayerState): number {
+  return stageDef(nextStageId(s.completedStages)).sector;
+}
+
+/**
+ * "Merge bait": a copy of gear the player already owns, so there's always something to merge.
+ * Prefers equipped gear. Lv1 in sector 1; from sector 2 on it can be Lv2.
+ */
+export function baitGear(s: PlayerState, rng: Rng = Math.random): StockItem {
+  const maxLv = currentSector(s) >= 2 ? 2 : 1;
+  const lo = computeLoadout(s.inventory);
+  const equipped = new Set([lo.melee, lo.ranged, lo.shield].filter(Boolean).map((it) => it!.instanceId));
+  const owned = s.inventory.filter((it) => isGear(it.defId) && it.level < itemDef(it.defId).maxLevel);
+  const fits = owned.filter((it) => it.level <= maxLv);
+  const pools = [fits.filter((it) => equipped.has(it.instanceId)), fits, owned];
+  const pool = pools.find((p) => p.length > 0);
+  if (!pool) return { defId: SHOP_GEAR_IDS[Math.floor(rng() * SHOP_GEAR_IDS.length)] ?? 'plasma_sword', level: 1 };
+  const it = pool[Math.floor(rng() * pool.length)] ?? pool[0]!;
+  return { defId: it.defId, level: Math.min(it.level, maxLv) };
 }
 
 export function buyShopItem(s: PlayerState, slot: number, rng: Rng = Math.random): Result {
-  const stockId = s.shopStock[slot];
-  if (!stockId) return fail('Sold out');
-  const price = shopPrice(stockId);
+  const sid = s.shopStock[slot];
+  if (!sid) return fail('Sold out');
+  const price = shopPrice(sid);
   if (s.credits < price) return fail(`Need ${price} credits`);
-  let defId = stockId;
-  if (stockId === MYSTERY_PART.id) {
+  let { defId, level } = parseStock(sid);
+  if (sid === MYSTERY_PART.id) {
     defId = rng() < 0.2 ? 'mystery_wildcard' : PART_IDS[Math.floor(rng() * PART_IDS.length)] ?? 'alloy_plate';
+    level = 1;
   }
-  const it = addItem(s, defId);
+  const partner = hasMergePartner(s, defId, level);
+  const it = addItem(s, defId, level);
   if (!it) return fail('Backpack full!');
   s.credits -= price;
   s.shopStock = s.shopStock.map((v, i) => (i === slot ? '' : v));
-  return ok(`Bought ${itemDef(defId).name}`);
+  const name = `${itemDef(defId).name}${level > 1 ? ` Lv.${level}` : ''}`;
+  return ok(partner ? `Bought ${name}!\nDrag it onto your other one to MERGE` : `Bought ${name}`);
 }
 
 /** The shop always sells ammo packs. */
@@ -283,15 +334,14 @@ export function buyWildcardWithCrystals(s: PlayerState): Result {
   return ok('Got a Mystery Wildcard');
 }
 
+/** Restock after a fight: a merge-bait copy of your gear, one random part or gear, and a mystery part. */
 export function refreshShop(s: PlayerState, rng: Rng = Math.random): void {
+  const bait = stockId(baitGear(s, rng));
   const pick = () => {
-    if (rng() < 0.25) {
-      const gear = ['plasma_sword', 'stun_axe', 'laser_pistol', 'energy_shield'];
-      return gear[Math.floor(rng() * gear.length)] ?? 'plasma_sword';
-    }
+    if (rng() < 0.3) return SHOP_GEAR_IDS[Math.floor(rng() * SHOP_GEAR_IDS.length)] ?? 'plasma_sword';
     return PART_IDS[Math.floor(rng() * PART_IDS.length)] ?? 'alloy_plate';
   };
-  s.shopStock = [pick(), pick(), MYSTERY_PART.id];
+  s.shopStock = [bait, pick(), MYSTERY_PART.id];
 }
 
 // ---------- ammo ----------
@@ -410,6 +460,8 @@ export interface BattleLoot {
   credits: number;
   crystals: number;
   parts: string[];
+  /** Weapons and shields picked up in the fight. */
+  gear?: StockItem[];
 }
 
 export interface StageClearSummary {
@@ -418,6 +470,8 @@ export interface StageClearSummary {
   items: string[];
   /** Items that didn't fit and were auto-sold. */
   soldForSpace: string[];
+  /** Gear that didn't fit but merged straight into a matching item ("Plasma Sword Lv.2"). */
+  autoMerged: string[];
   firstClear: boolean;
 }
 
@@ -430,12 +484,23 @@ export function completeStage(s: PlayerState, stageId: string, loot: BattleLoot,
   const credits = stageCredits + loot.credits;
   s.credits += credits;
   s.crystals += stageCrystals + loot.crystals;
-  const items = [...loot.parts, ...(firstClear ? (st.rewardItems ?? []) : [])];
+  const gear = loot.gear ?? [];
+  const items = [...gear.map((g) => g.defId), ...loot.parts, ...(firstClear ? (st.rewardItems ?? []) : [])];
   const soldForSpace: string[] = [];
-  for (const id of items) {
-    if (!addItem(s, id)) {
-      soldForSpace.push(id);
-      s.credits += sellValue(id, 1);
+  const autoMerged: string[] = [];
+  const toAdd: StockItem[] = [...gear, ...items.slice(gear.length).map((defId) => ({ defId, level: 1 }))];
+  for (const { defId, level } of toAdd) {
+    if (addItem(s, defId, level)) continue;
+    // No room? Gear merges straight into a matching item rather than being sold.
+    const partner = isGear(defId)
+      ? s.inventory.find((it) => it.defId === defId && it.level === level && level < itemDef(defId).maxLevel)
+      : undefined;
+    if (partner) {
+      partner.level += 1;
+      autoMerged.push(`${itemDef(defId).name} Lv.${partner.level}`);
+    } else {
+      soldForSpace.push(defId);
+      s.credits += sellValue(defId, level);
     }
   }
   if (firstClear) s.completedStages.push(stageId);
@@ -443,5 +508,5 @@ export function completeStage(s: PlayerState, stageId: string, loot: BattleLoot,
   const next = STAGE_ORDER[idx + 1];
   s.currentStageId = firstClear && next ? next : s.currentStageId;
   refreshShop(s, rng);
-  return { credits, crystals: stageCrystals + loot.crystals, items, soldForSpace, firstClear };
+  return { credits, crystals: stageCrystals + loot.crystals, items, soldForSpace, autoMerged, firstClear };
 }

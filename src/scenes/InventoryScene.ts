@@ -4,7 +4,7 @@ import { AMMO_PER_PACK, MYSTERY_PART, WILDCARD_CRYSTAL_PRICE, itemDef, itemStats
 import type { GridItemInstance } from '../data/types.ts';
 import { GRID_SIZE, canMerge, canPlace, canWildcard, computeLoadout, isUnlocked, itemAt, unlockCost, unlockedCount, usedCells } from '../state/grid.ts';
 import { game } from '../state/session.ts';
-import { AMMO_PRICE, autoArrange, buyAmmo, buyShopItem, buyWildcardWithCrystals, dropItem, openWildcard, sellItem, shopPrice, unlockCell } from '../state/store.ts';
+import { AMMO_PRICE, autoArrange, buyAmmo, buyShopItem, hasMergePartner, parseStock, buyWildcardWithCrystals, dropItem, openWildcard, sellItem, shopPrice, unlockCell } from '../state/store.ts';
 import { sfx } from '../sound.ts';
 import { H, W, textStyle } from '../ui/theme.ts';
 import { Header, button, dialog, drawRivet, floatText, panel, toast } from '../ui/widgets.ts';
@@ -399,12 +399,28 @@ export class InventoryScene extends Phaser.Scene {
         return;
       }
       const isCrystal = id === 'crystal_wildcard';
-      const tex = isAmmo ? 'item_ammo_pack' : isCrystal ? 'item_mystery_wildcard' : id === MYSTERY_PART.id ? 'item_mystery_part' : itemTexture(id);
-      const name = isAmmo ? `AMMO x${AMMO_PER_PACK}` : isCrystal ? 'WILDCARD' : id === MYSTERY_PART.id ? 'MYSTERY' : itemDef(id).name.toUpperCase();
+      const plain = !isAmmo && !isCrystal && id !== MYSTERY_PART.id;
+      const stock = plain ? parseStock(id) : { defId: '', level: 1 };
+      const tex = isAmmo ? 'item_ammo_pack' : isCrystal ? 'item_mystery_wildcard' : id === MYSTERY_PART.id ? 'item_mystery_part' : itemTexture(stock.defId);
+      const name = isAmmo ? `AMMO x${AMMO_PER_PACK}` : isCrystal ? 'WILDCARD' : id === MYSTERY_PART.id ? 'MYSTERY' : itemDef(stock.defId).name.toUpperCase();
       c.add(this.add.text(cardW / 2, 17, name, textStyle(name.length > 11 ? 13 : name.length > 9 ? 15 : 17)).setOrigin(0.5));
       const img = this.add.image(cardW / 2, 82, tex);
       img.setScale(Math.min(90 / img.width, 80 / img.height));
       c.add(img);
+      if (plain && itemDef(stock.defId).maxLevel > 1) {
+        const lvCol = stock.level >= 2 ? C.green : '#ffffff';
+        c.add(this.add.text(6, 40, `LV.${stock.level}`, textStyle(16, lvCol)).setOrigin(0, 0));
+      }
+      if (plain && hasMergePartner(s, stock.defId, stock.level)) {
+        const mb = this.add.container(cardW / 2, 116);
+        const mg = this.add.graphics();
+        mg.fillStyle(hex(C.ink), 1).fillRoundedRect(-50, -14, 100, 28, 14);
+        mg.fillStyle(hex(C.green), 1).fillRoundedRect(-47, -11, 94, 22, 11);
+        mb.add(mg);
+        mb.add(this.add.text(0, 0, 'MERGE!', textStyle(16, C.ink, { strokeThickness: 0 })).setOrigin(0.5));
+        c.add(mb);
+        this.tweens.add({ targets: mb, scale: 1.12, yoyo: true, repeat: -1, duration: 450, ease: 'Sine.easeInOut' });
+      }
       const price = isAmmo ? AMMO_PRICE : isCrystal ? WILDCARD_CRYSTAL_PRICE : shopPrice(id);
       c.add(this.add.image(cardW / 2 - 34, 136, isCrystal ? 'crystal' : 'coin').setDisplaySize(26, isCrystal ? 28 : 26));
       c.add(this.add.text(cardW / 2 - 16, 136, `${price}`, textStyle(22, isCrystal ? '#e2b8ff' : C.gold)).setOrigin(0, 0.5));

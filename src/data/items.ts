@@ -13,7 +13,7 @@ export const ITEMS: Record<string, ItemDefinition> = {
   },
   plasma_axe: {
     id: 'plasma_axe', name: 'Plasma Axe', category: 'melee', width: 2, height: 2, maxLevel: 4,
-    baseStats: { damage: 24, attackSpeed: 2.3, range: 115 },
+    baseStats: { damage: 24, attackSpeed: 2.3, range: 115 }, shopPrice: 380,
     blurb: 'Crafted. Huge cleave with knockback.',
   },
   laser_pistol: {
@@ -23,7 +23,7 @@ export const ITEMS: Record<string, ItemDefinition> = {
   },
   laser_rifle: {
     id: 'laser_rifle', name: 'Laser Rifle', category: 'ranged', width: 2, height: 1, maxLevel: 4,
-    baseStats: { damage: 11, attackSpeed: 3.2, range: 640 },
+    baseStats: { damage: 11, attackSpeed: 3.2, range: 640 }, shopPrice: 340,
     blurb: 'Crafted. Bolts pierce through enemies.',
   },
   energy_shield: {
@@ -62,7 +62,14 @@ export const MYSTERY_PART = { id: 'mystery_part', name: 'Mystery Part', price: 2
 export const WILDCARD_CRYSTAL_PRICE = 3;
 
 export const PART_IDS = ['alloy_plate', 'laser_coil', 'energy_core'] as const;
+/** Gear that turns up in the shop's random slot. */
+export const SHOP_GEAR_IDS = ['plasma_sword', 'stun_axe', 'laser_pistol', 'energy_shield'] as const;
 export const GEAR_IDS = ['plasma_sword', 'stun_axe', 'plasma_axe', 'laser_pistol', 'laser_rifle', 'energy_shield'] as const;
+
+export function isGear(id: string): boolean {
+  const c = ITEMS[id]?.category;
+  return c === 'melee' || c === 'ranged' || c === 'shield';
+}
 
 export function itemDef(id: string): ItemDefinition {
   const d = ITEMS[id];
