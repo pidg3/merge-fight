@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { itemDef, itemStats } from '../src/data/items.ts';
-import { isStageUnlocked, nextStageId, STAGE_ORDER, STAGES } from '../src/data/stages.ts';
+import { itemDef, itemStats, sellValue } from '../src/data/items.ts';
+import { ENEMIES, isSectorUnlocked, isStageUnlocked, nextStageId, SECTORS, STAGE_ORDER, STAGES, stagesInSector } from '../src/data/stages.ts';
 import { RECIPES } from '../src/data/recipes.ts';
 import { emptyCraftGrid, matchRecipe } from '../src/state/crafting.ts';
 import {
@@ -18,13 +18,20 @@ import {
 import {
   autoArrange as autoArrangeFn,
   addItem,
+  AMMO_PRICE,
+  buyAmmo,
   buyShopItem,
   buyWildcardWithCrystals,
   completeStage,
   craft,
   dropItem,
+  migrate,
   newGame,
   openWildcard,
+  resetLevels,
+  SAVE_VERSION,
+  settleAmmo,
+  totalAmmo,
   sellItem,
   unlockCell,
   upgradeHealth,
@@ -111,9 +118,9 @@ describe('grid', () => {
   it('moves items to free space and back', () => {
     const s = newGame();
     const plate = s.inventory.find((i) => i.defId === 'alloy_plate')!;
-    const r = dropItem(s, plate.instanceId, { x: 1, y: 4 }, { x: 1, y: 4 });
+    const r = dropItem(s, plate.instanceId, { x: 4, y: 4 }, { x: 4, y: 4 });
     expect(r.kind).toBe('move');
-    expect(itemAt(s.inventory, 1, 4)?.instanceId).toBe(plate.instanceId);
+    expect(itemAt(s.inventory, 4, 4)?.instanceId).toBe(plate.instanceId);
     noOverlaps(s.inventory);
   });
 
@@ -289,5 +296,115 @@ describe('stages', () => {
     completeStage(s, '1-4', { credits: 0, crystals: 0, parts: [] });
     expect(s.crystals).toBe(3);
     expect(s.inventory.some((i) => i.defId === 'mystery_wildcard')).toBe(true);
+  });
+});
+
+describe('ammo', () => {
+  it('a new game starts with two full ammo packs', () => {
+    const s = newGame();
+    expect(s.inventory.filter((i) => i.defId === 'ammo_pack')).toHaveLength(2);
+    expect(totalAmmo(s)).toBe(30);
+    noOverlaps(s.inventory);
+  });
+
+  it('ammo packs are not weapons and cannot take wildcards', () => {
+    const s = newGame();
+    const lo = computeLoadout(s.inventory);
+    expect([lo.melee, lo.ranged, lo.shield].some((it) => it?.defId === 'ammo_pack')).toBe(false);
+    const wild = addItem(s, 'mystery_wildcard')!;
+    const pack = s.inventory.find((i) => i.defId === 'ammo_pack')!;
+    const r = dropItem(s, wild.instanceId, { x: pack.gridX, y: pack.gridY }, { x: pack.gridX, y: pack.gridY });
+    expect(r.kind).not.toBe('wildcard');
+  });
+
+  it('settling after a fight refills packs in order and drops empty ones', () => {
+    const s = newGame();
+    expect(settleAmmo(s, 20)).toBe(0);
+    const packs = s.inventory.filter((i) => i.defId === 'ammo_pack');
+    expect(packs.map((p) => p.charges)).toEqual([15, 5]);
+    settleAmmo(s, 7);
+    expect(s.inventory.filter((i) => i.defId === 'ammo_pack').map((p) => p.charges)).toEqual([7]);
+    settleAmmo(s, 0);
+    expect(s.inventory.some((i) => i.defId === 'ammo_pack')).toBe(false);
+    expect(totalAmmo(s)).toBe(0);
+  });
+
+  it('extra ammo found becomes new packs', () => {
+    const s = newGame();
+    settleAmmo(s, 40);
+    expect(totalAmmo(s)).toBe(40);
+    expect(s.inventory.filter((i) => i.defId === 'ammo_pack')).toHaveLength(3);
+    noOverlaps(s.inventory);
+  });
+
+  it('buys ammo from the shop and combines part-used packs', () => {
+    const s = newGame();
+    s.credits = AMMO_PRICE;
+    expect(buyAmmo(s).ok).toBe(true);
+    expect(s.credits).toBe(0);
+    expect(totalAmmo(s)).toBe(45);
+    expect(buyAmmo(s).ok).toBe(false);
+    settleAmmo(s, 20); // packs now 15, 5
+    const [a, b] = s.inventory.filter((i) => i.defId === 'ammo_pack');
+    a!.charges = 8;
+    b!.charges = 5;
+    const r = dropItem(s, b!.instanceId, { x: a!.gridX, y: a!.gridY }, { x: a!.gridX, y: a!.gridY });
+    expect(r.kind).toBe('refill');
+    expect(s.inventory.filter((i) => i.defId === 'ammo_pack').map((p) => p.charges)).toEqual([13]);
+  });
+
+  it('a part-used pack sells for less', () => {
+    expect(sellValue('ammo_pack', 1, 15)).toBe(30);
+    expect(sellValue('ammo_pack', 1, 5)).toBe(10);
+  });
+
+  it('old saves get ammo packs when loaded', () => {
+    const s = newGame();
+    s.inventory = s.inventory.filter((i) => i.defId !== 'ammo_pack');
+    s.version = 1;
+    const m = migrate(s)!;
+    expect(m.version).toBe(SAVE_VERSION);
+    expect(totalAmmo(m)).toBe(30);
+  });
+});
+
+describe('sectors & reset', () => {
+  it('has three sectors, each ending in a boss', () => {
+    expect(SECTORS).toHaveLength(3);
+    for (const sec of SECTORS) {
+      const st = stagesInSector(sec.id);
+      expect(st.length).toBe(5);
+      expect(st[st.length - 1]?.type).toBe('final_boss');
+      for (const stage of st) for (const wv of stage.waves) for (const e of wv.enemies) expect(ENEMIES[e.enemyId]).toBeDefined();
+    }
+  });
+
+  it('a sector opens once the previous boss is beaten', () => {
+    const sector1 = stagesInSector(1).map((s) => s.id);
+    expect(isSectorUnlocked(1, [])).toBe(true);
+    expect(isSectorUnlocked(2, sector1.slice(0, 4))).toBe(false);
+    expect(isSectorUnlocked(2, sector1)).toBe(true);
+    expect(isSectorUnlocked(3, sector1)).toBe(false);
+    expect(nextStageId(sector1)).toBe('2-1');
+  });
+
+  it('restarting levels keeps gear and credits', () => {
+    const s = newGame();
+    completeStage(s, '1-1', { credits: 0, crystals: 0, parts: [] });
+    const credits = s.credits;
+    const items = s.inventory.length;
+    resetLevels(s);
+    expect(s.completedStages).toEqual([]);
+    expect(s.currentStageId).toBe('1-1');
+    expect(s.credits).toBe(credits);
+    expect(s.inventory.length).toBe(items);
+  });
+
+  it('gear can now merge up to level 4', () => {
+    const inv: GridItemInstance[] = [
+      { instanceId: 'a', defId: 'laser_pistol', level: 3, gridX: 1, gridY: 0 },
+      { instanceId: 'b', defId: 'laser_pistol', level: 3, gridX: 1, gridY: 1 },
+    ];
+    expect(resolveDrop(initialUnlocked(), inv, inv[0]!, { x: 1, y: 1 }, { x: 1, y: 1 }).kind).toBe('merge');
   });
 });

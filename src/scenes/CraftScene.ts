@@ -88,7 +88,7 @@ export class CraftScene extends Phaser.Scene {
     this.upgradeLayer.add(this.add.text(rx, ry, 'HEALTH', textStyle(22)).setOrigin(0, 0));
     for (let i = 0; i < MAX_HEARTS; i++) {
       const hk = i < s.maxHealth ? 'heart' : 'heart_empty';
-      this.upgradeLayer.add(this.add.image(rx + 132 + i * 34, ry + 14, hk).setScale(0.62).setAlpha(i < s.maxHealth ? 1 : 0.45));
+      this.upgradeLayer.add(this.add.image(rx + 124 + i * 28, ry + 14, hk).setScale(0.52).setAlpha(i < s.maxHealth ? 1 : 0.45));
     }
     ry += 40;
     const hc = healthUpgradeCost(s);

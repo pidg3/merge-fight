@@ -28,6 +28,7 @@ interface ActionButton {
   label: Phaser.GameObjects.Text;
   enabled: boolean;
   glow: Phaser.GameObjects.Image;
+  badge?: { g: Phaser.GameObjects.Graphics; t: Phaser.GameObjects.Text; text: string };
 }
 
 const DEPTH = 15000;
@@ -157,6 +158,31 @@ export class Controls {
     if (!b) return;
     b.glow.setAlpha(on ? 0.75 + Math.sin(this.scene.time.now / 120) * 0.25 : 0);
     if (label) b.label.setText(label);
+  }
+
+  /** Small counter bubble on a button (e.g. blaster ammo). Pass null to hide. */
+  setBadge(key: ActionKey, text: string | null, color: string = C.gold): void {
+    const b = this.buttons.find((x) => x.key === key);
+    if (!b) return;
+    if (!b.badge) {
+      const g = this.scene.add.graphics();
+      const t = this.scene.add.text(b.r * 0.72, -b.r * 0.72, '', textStyle(22, C.ink, { strokeThickness: 0 })).setOrigin(0.5);
+      b.root.add([g, t]);
+      b.badge = { g, t, text: '' };
+    }
+    const bd = b.badge;
+    const show = text !== null;
+    bd.g.setVisible(show);
+    bd.t.setVisible(show);
+    if (!show || (text === bd.text && bd.t.style.color === color)) return;
+    bd.text = text;
+    bd.t.setText(text).setColor(color === C.gold ? C.ink : '#ffffff');
+    const w = Math.max(40, bd.t.width + 18);
+    const cx = b.r * 0.72;
+    const cy = -b.r * 0.72;
+    bd.g.clear();
+    bd.g.fillStyle(hex(C.ink), 1).fillRoundedRect(cx - w / 2 - 3, cy - 18, w + 6, 36, 18);
+    bd.g.fillStyle(hex(color), 1).fillRoundedRect(cx - w / 2, cy - 15, w, 30, 15);
   }
 
   private placeJoy(bx: number, by: number, kx: number, ky: number, resting: boolean): void {

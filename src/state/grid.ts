@@ -1,5 +1,5 @@
 // Pure grid-inventory logic: placement, merging, wildcards, loadout. No Phaser here.
-import { itemDef, itemStats } from '../data/items.ts';
+import { AMMO_PER_PACK, itemDef, itemStats } from '../data/items.ts';
 import type { GridItemInstance } from '../data/types.ts';
 
 export const GRID_SIZE = 6;
@@ -65,14 +65,23 @@ export function canMerge(a: GridItemInstance, b: GridItemInstance): boolean {
 export function canWildcard(wild: GridItemInstance, target: GridItemInstance): boolean {
   if (wild.defId !== 'mystery_wildcard' || wild.instanceId === target.instanceId) return false;
   const d = itemDef(target.defId);
-  if (d.category === 'part' || d.category === 'wildcard') return false;
+  if (d.category === 'part' || d.category === 'wildcard' || d.category === 'ammo') return false;
   return target.level <= 2 && target.level < d.maxLevel;
+}
+
+/** Drop an ammo pack on a part-used one to top it up. */
+export function canRefill(moving: GridItemInstance, target: GridItemInstance): boolean {
+  if (moving.instanceId === target.instanceId) return false;
+  const d = itemDef(target.defId);
+  if (d.category !== 'ammo' || moving.defId !== target.defId) return false;
+  return (target.charges ?? 0) < AMMO_PER_PACK && (moving.charges ?? 0) > 0;
 }
 
 export type DropResult =
   | { kind: 'move'; x: number; y: number }
   | { kind: 'merge'; targetId: string }
   | { kind: 'wildcard'; targetId: string }
+  | { kind: 'refill'; targetId: string }
   | { kind: 'invalid'; reason: string };
 
 /**
@@ -91,6 +100,7 @@ export function resolveDrop(
   if (target && target.instanceId !== moving.instanceId) {
     if (canMerge(moving, target)) return { kind: 'merge', targetId: target.instanceId };
     if (canWildcard(moving, target)) return { kind: 'wildcard', targetId: target.instanceId };
+    if (canRefill(moving, target)) return { kind: 'refill', targetId: target.instanceId };
   }
   if (canPlace(unlocked, inventory, moving.defId, topLeft.x, topLeft.y, [moving.instanceId])) {
     return { kind: 'move', x: topLeft.x, y: topLeft.y };
@@ -99,6 +109,7 @@ export function resolveDrop(
     if (target.defId === moving.defId && target.level !== moving.level) {
       return { kind: 'invalid', reason: 'Levels must match to merge' };
     }
+    if (target.defId === moving.defId && itemDef(target.defId).category === 'ammo') return { kind: 'invalid', reason: 'That pack is full' };
     if (target.defId === moving.defId) return { kind: 'invalid', reason: 'Already max level' };
   }
   return { kind: 'invalid', reason: "Doesn't fit there" };
