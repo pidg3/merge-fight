@@ -5,7 +5,7 @@ import { ENEMIES, STAGE_ORDER, isBossKind, sectorDef, stageDef, type EnemyDefini
 import type { EnemyKind, StageDefinition } from '../data/types.ts';
 import { computeLoadout } from '../state/grid.ts';
 import { game } from '../state/session.ts';
-import { completeStage, settleAmmo, totalAmmo, type BattleLoot, type StageClearSummary } from '../state/store.ts';
+import { baitGear, completeStage, currentSector, settleAmmo, totalAmmo, type BattleLoot, type StageClearSummary } from '../state/store.ts';
 import { sfx } from '../sound.ts';
 import { FONT_UI, H, W, textStyle, titleStyle } from '../ui/theme.ts';
 import { button, panel } from '../ui/widgets.ts';
@@ -109,7 +109,7 @@ interface Bolt {
   fx?: 'ice' | 'acid';
 }
 
-type PickupKind = 'cell1' | 'cell5' | 'coin' | 'heart' | 'part' | 'crystal' | 'ammo';
+type PickupKind = 'cell1' | 'cell5' | 'coin' | 'heart' | 'part' | 'crystal' | 'ammo' | 'gear';
 interface Pickup {
   kind: PickupKind;
   x: number;
@@ -255,7 +255,7 @@ export class BattleScene extends Phaser.Scene {
     this.clock = 0;
     this.freezeMs = 0;
     this.paused = false;
-    this.loot = { credits: 0, crystals: 0, parts: [] };
+    this.loot = { credits: 0, crystals: 0, parts: [], gear: [] };
     this.ammoStart = totalAmmo(game.state);
     this.ammo = this.ammoStart;
     this.ammoUsed = 0;
@@ -710,12 +710,17 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private dropPickup(kind: PickupKind, x: number, y: number, value = 1, partId?: string): void {
-    const tex = kind === 'heart' ? 'heart' : kind === 'crystal' ? 'crystal' : kind === 'part' ? `item_${partId}` : kind === 'ammo' ? 'item_ammo_pack' : 'coin';
+    const tex = kind === 'heart' ? 'heart' : kind === 'crystal' ? 'crystal' : kind === 'part' || kind === 'gear' ? `item_${partId}` : kind === 'ammo' ? 'item_ammo_pack' : 'coin';
     const img = this.add.image(x, y, tex).setOrigin(0.5, 0.9);
     img.setScale(kind === 'coin' ? 0.8 : kind === 'part' ? 0.5 : kind === 'ammo' ? 0.45 : 0.85);
+    let glow: Phaser.GameObjects.Image | undefined;
+    if (kind === 'gear') {
+      img.setScale(Math.min(80 / img.width, 80 / img.height));
+      glow = this.add.image(x, y - 30, 'glow').setScale(1.2).setTint(hex(value > 1 ? C.green : C.gold)).setBlendMode(Phaser.BlendModes.ADD);
+    }
     const a = Math.random() * Math.PI * 2;
     const sp = 140 + Math.random() * 160;
-    this.pickups.push({ kind, x, y, img, life: Infinity, value, partId, age: 0, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.7 });
+    this.pickups.push({ kind, x, y, img, glow, life: Infinity, value, partId, age: 0, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.7 });
   }
 
   private dropCoins(x: number, y: number, total: number): void {
@@ -1206,7 +1211,14 @@ export class BattleScene extends Phaser.Scene {
     });
     this.tweens.add({ targets: sh, alpha: 0, duration: 380, onComplete: () => sh.destroy() });
     if (e.def.credits > 0) this.dropCoins(e.x, e.y, e.def.credits);
-    if (e.def.boss === 'mini') this.dropPickup('crystal', e.x, e.y);
+    if (e.def.boss === 'mini') {
+      this.dropPickup('crystal', e.x, e.y);
+      // a copy of your weapon to merge with (Lv2 from sector 2, if yours is Lv2+)
+      const lo = computeLoadout(game.state.inventory);
+      const w = lo.melee ?? { defId: 'plasma_sword', level: 1 };
+      const maxLv = currentSector(game.state) >= 2 || this.stage.sector >= 2 ? 2 : 1;
+      this.dropPickup('gear', e.x, e.y, Math.min(w.level, maxLv), w.defId);
+    }
     if (this.ranged && (e.kind === 'gunner' || e.kind === 'ice_bot') && Math.random() < 0.25) this.dropPickup('ammo', e.x, e.y, 3);
   }
 
@@ -2149,6 +2161,10 @@ export class BattleScene extends Phaser.Scene {
     if (this.hero.hp < this.hero.maxHp && Math.random() < 0.6) this.dropPickup('heart', c.x, c.y);
     if (Math.random() < 0.15) this.dropPickup('crystal', c.x, c.y);
     if (this.ranged && Math.random() < 0.35) this.dropPickup('ammo', c.x, c.y, 5);
+    if (Math.random() < 0.05) {
+      const g = baitGear(game.state);
+      this.dropPickup('gear', c.x, c.y, g.level, g.defId);
+    }
   }
 
   private vacuum(): void {
@@ -2222,6 +2238,15 @@ export class BattleScene extends Phaser.Scene {
         hr.hp = Math.min(hr.maxHp, hr.hp + 1);
         sfx.pickup();
         this.worldText(hr.x, hr.y - 170, '+1 ♥', C.red, 32);
+        break;
+      case 'gear':
+        if (p.partId) {
+          this.loot.gear?.push({ defId: p.partId, level: p.value });
+          const lv = p.value > 1 ? ` Lv.${p.value}` : '';
+          this.worldText(hr.x, hr.y - 190, `${itemDef(p.partId).name}${lv}!`, C.green, 30);
+          this.worldText(hr.x, hr.y - 150, 'MERGE it at home', C.gold, 22);
+        }
+        sfx.special();
         break;
       case 'ammo':
         this.ammo += p.value;
@@ -2415,6 +2440,10 @@ export class BattleScene extends Phaser.Scene {
       });
       y += 84;
     }
+    if (sum.autoMerged.length) {
+      p.add(this.add.text(pw / 2, y, `Auto-MERGED: ${sum.autoMerged.join(', ')}!`, textStyle(20, C.green)).setOrigin(0.5, 0));
+      y += 28;
+    }
     if (sum.soldForSpace.length) {
       p.add(this.add.text(pw / 2, y, `Backpack full: sold ${sum.soldForSpace.length} item(s) for credits`, textStyle(18, C.steel200)).setOrigin(0.5, 0));
     }
@@ -2457,7 +2486,7 @@ export class BattleScene extends Phaser.Scene {
     const p = panel(this, W / 2 - pw / 2, h / 2 - ph / 2, pw, ph, { title: 'KNOCKED OUT!' });
     root.add(p);
     p.add(this.add.image(pw / 2, 150, 'hero_portrait').setScale(1.1).setTint(0xb0b0b0));
-    const lost = this.loot.credits + this.loot.parts.length + this.loot.crystals;
+    const lost = this.loot.credits + this.loot.parts.length + this.loot.crystals + (this.loot.gear?.length ?? 0);
     const msg = lost ? "You dropped this fight's loot.\nYour backpack and gear are safe!" : 'Your backpack and gear are safe!';
     p.add(this.add.text(pw / 2, 240, msg, textStyle(24, '#ffffff', { align: 'center' })).setOrigin(0.5, 0));
     p.add(this.add.text(pw / 2, 320, 'Tip: hold BLOCK when you see a "!"\nand DASH out of red circles.', textStyle(20, C.cyan, { align: 'center' })).setOrigin(0.5, 0));

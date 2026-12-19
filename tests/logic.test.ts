@@ -19,8 +19,13 @@ import {
   autoArrange as autoArrangeFn,
   addItem,
   AMMO_PRICE,
+  baitGear,
   buyAmmo,
   buyShopItem,
+  hasMergePartner,
+  parseStock,
+  refreshShop,
+  shopPrice,
   buyWildcardWithCrystals,
   completeStage,
   craft,
@@ -406,5 +411,64 @@ describe('sectors & reset', () => {
       { instanceId: 'b', defId: 'laser_pistol', level: 3, gridX: 1, gridY: 1 },
     ];
     expect(resolveDrop(initialUnlocked(), inv, inv[0]!, { x: 1, y: 1 }, { x: 1, y: 1 }).kind).toBe('merge');
+  });
+});
+
+describe('merge supply', () => {
+  it('the first shop sells a spare sword you can afford and merge', () => {
+    const s = newGame();
+    expect(s.shopStock[0]).toBe('plasma_sword');
+    expect(s.credits).toBeGreaterThanOrEqual(shopPrice('plasma_sword'));
+    const r = buyShopItem(s, 0);
+    expect(r.ok).toBe(true);
+    expect(r.msg).toContain('MERGE');
+    const swords = s.inventory.filter((i) => i.defId === 'plasma_sword');
+    expect(swords).toHaveLength(2);
+    const m = dropItem(s, swords[1]!.instanceId, { x: swords[0]!.gridX, y: swords[0]!.gridY }, { x: swords[0]!.gridX, y: swords[0]!.gridY });
+    expect(m.kind).toBe('merge');
+  });
+
+  it('restocks always include a copy of gear you own', () => {
+    const s = newGame();
+    for (let k = 0; k < 20; k++) {
+      refreshShop(s);
+      const bait = parseStock(s.shopStock[0]!);
+      expect(hasMergePartner(s, bait.defId, bait.level)).toBe(true);
+    }
+  });
+
+  it('bait is Lv1 in sector 1 and can be Lv2 from sector 2', () => {
+    const s = newGame();
+    s.inventory.forEach((i) => (i.level = i.defId === 'plasma_sword' ? 2 : i.level));
+    s.inventory = s.inventory.filter((i) => ['plasma_sword', 'ammo_pack'].includes(i.defId));
+    expect(baitGear(s, () => 0)).toEqual({ defId: 'plasma_sword', level: 1 });
+    s.completedStages = stagesInSector(1).map((x) => x.id);
+    expect(baitGear(s, () => 0)).toEqual({ defId: 'plasma_sword', level: 2 });
+  });
+
+  it('Lv2 stock costs a bit less than two Lv1s', () => {
+    expect(parseStock('plasma_sword@2')).toEqual({ defId: 'plasma_sword', level: 2 });
+    expect(shopPrice('plasma_sword@2')).toBe(470);
+    const s = newGame();
+    s.credits = 1000;
+    s.shopStock = ['plasma_sword@2', '', ''];
+    expect(buyShopItem(s, 0).ok).toBe(true);
+    expect(s.inventory.some((i) => i.defId === 'plasma_sword' && i.level === 2)).toBe(true);
+  });
+
+  it('gear picked up in a fight lands in the backpack at its level', () => {
+    const s = newGame();
+    completeStage(s, '1-1', { credits: 0, crystals: 0, parts: ['laser_coil'], gear: [{ defId: 'laser_pistol', level: 2 }] });
+    expect(s.inventory.some((i) => i.defId === 'laser_pistol' && i.level === 2)).toBe(true);
+    expect(s.inventory.some((i) => i.defId === 'laser_coil')).toBe(true);
+  });
+
+  it('gear that does not fit merges into a matching item instead of being sold', () => {
+    const s = newGame();
+    // Fill every free cell with 1x1 junk so nothing new fits.
+    for (let n = 0; n < 40 && addItem(s, 'alloy_plate'); n++);
+    const sum = completeStage(s, '1-1', { credits: 0, crystals: 0, parts: [], gear: [{ defId: 'plasma_sword', level: 1 }] });
+    expect(sum.autoMerged).toEqual(['Plasma Sword Lv.2']);
+    expect(s.inventory.filter((i) => i.defId === 'plasma_sword').map((i) => i.level)).toEqual([2]);
   });
 });
